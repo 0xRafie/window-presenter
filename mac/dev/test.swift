@@ -40,6 +40,12 @@ func press(_ key: CGKeyCode, _ flags: CGEventFlags = [.maskControl, .maskAlterna
         event.flags = key > 122 ? [flags, .maskSecondaryFn, .maskNumericPad] : flags // arrow keys carry two more
         event.post(tap: .cghidEventTap)
     }
+    // Otherwise macOS goes on as if Control and Option were held, and a script app that starts now stops at a dialog.
+    for modifier: CGKeyCode in [59, 58] {
+        let release = CGEvent(keyboardEventSource: nil, virtualKey: modifier, keyDown: false)!
+        release.flags = []
+        release.post(tap: .cghidEventTap)
+    }
 }
 
 func projector() -> NSScreen? { NSScreen.screens.first { $0.localizedName == "Practice projector" } }

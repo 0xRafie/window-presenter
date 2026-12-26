@@ -114,6 +114,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     /// Closing the window ends the app, but never in the middle of a presentation.
     func windowWillClose(_ notification: Notification) { if !presenting { NSApp.terminate(nil) } }
 
+    /// The small panel keeps the keyboard after it was dragged, and would stay in front of the main window.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if control.isVisible, remote.isKeyWindow { control.makeKeyAndOrderFront(nil) }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         openControl()
         return true
