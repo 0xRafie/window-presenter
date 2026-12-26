@@ -1,53 +1,53 @@
 # Window Presenter
 
-Tampilkan **satu window saja** ke proyektor atau layar HDMI di Linux, seperti share window di Teams atau Zoom.
-Window lain, catatan, dan notifikasi tetap hanya terlihat di laptop.
+Show **a single window** on a projector or HDMI screen on Linux, like sharing one window in Teams or Zoom.
+Your other windows, notes and notifications stay on the laptop.
 
-![Tampilan Window Presenter](docs/screenshot.png)
+![Window Presenter with two shared windows](docs/screenshot.png)
 
-Terinspirasi dari [Presenter Mode](https://github.com/benjones/presenterMode) untuk macOS karya Ben Jones.
-Kodenya ditulis dari nol untuk Linux dengan GTK4 dan PipeWire.
+Inspired by [Presenter Mode](https://github.com/benjones/presenterMode) for macOS by Ben Jones.
+Written from scratch for Linux with GTK4 and PipeWire.
 
-## Pasang (Fedora 44)
+## Install (Fedora 44)
 
 ```bash
 sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v1.0.0/window-presenter-1.0.0-1.fc44.noarch.rpm
 ```
 
-Lalu buka **Window Presenter** dari menu aplikasi. Untuk menghapusnya: `sudo dnf remove window-presenter`.
+Then open **Window Presenter** from the app menu. To remove it: `sudo dnf remove window-presenter`.
 
-## Cara pakai
+## How to use
 
-1. Sambungkan HDMI, lalu di Settings → Displays pilih **Join** (GNOME) atau **Extend** (KDE), bukan Mirror.
-2. Klik **Add Window…**, pilih satu window, lalu klik **Share**. Window itu langsung tampil di proyektor.
-3. Ulangi untuk window lain yang mungkin mau ditampilkan. Setelah itu, klik gambarnya untuk berpindah.
+1. Connect HDMI. In Settings → Displays, choose **Join** (GNOME) or **Extend** (KDE), not Mirror.
+2. Click **Add Window…**, pick a window, then click **Share**. It appears on the projector right away.
+3. Repeat for any other window you may want to show. After that, click a preview to switch.
 
-Window yang ditampilkan boleh tertutup window lain di laptop.
+Other windows on the laptop may cover the one you are showing.
 
-| Tombol | Keyboard | Fungsi |
+| Button | Key | What it does |
 |---|---|---|
-| Gambar window | `1`–`9` | Tampilkan window itu |
-| Present | | Buka atau tutup tampilan proyektor |
-| Black | `B` | Layar hitam sementara |
-| Freeze | `F` | Tahan gambar terakhir |
-| Flip | | Balik kiri-kanan |
-| Rekam | | Simpan yang dilihat penonton, plus mikrofon, ke folder Videos (`.webm`) |
+| Window preview | `1`–`9` | Show that window |
+| Present | `Esc` closes | Open or close the projector view |
+| Black | `B` | Black screen for a moment |
+| Freeze | `F` | Hold the current picture |
+| Flip | | Mirror left and right |
+| Record (●) | | Save what the audience sees, plus a microphone, to your Videos folder (`.webm`) |
 
-Kamera USB muncul di daftar sebelah kiri dan bisa ditampilkan juga.
+USB cameras are listed on the left and can be shown too.
 
-## Batasan
+## Limits
 
-- Baru dites di Fedora 44 dengan GNOME, memakai dua layar virtual. KDE belum dites.
-- Wayland tidak mengizinkan aplikasi melihat daftar window. Karena itu window dipilih satu per satu lewat dialog
-  bawaan desktop, dan namanya muncul sebagai "Window 1" (klik dua kali untuk mengganti nama).
-- Jangan minimize window yang sedang ditampilkan, karena gambarnya bisa berhenti.
+- Tested on Fedora 44 with GNOME and two virtual screens. Not tested on KDE yet.
+- Wayland does not let apps list windows. You pick them one at a time in the desktop's own dialog, and they are
+  named "Window 1" and so on (double-click a name to change it).
+- Do not minimize the window you are showing, because its picture may stop updating.
 
-## Pengembangan
+## Development
 
 ```bash
 docker build -t window-presenter-test -f dev/Containerfile dev
 docker run --rm -v "$PWD":/src -w /src window-presenter-test python3 -m pytest -q tests
-dev/start-gui-test.sh   # GNOME virtual dengan dua layar, lihat dev/desktop.py
+dev/start-gui-test.sh   # virtual GNOME with two screens, see dev/desktop.py
 ```
 
-Tag `v*` membuat rilis baru berisi `.rpm` lewat GitHub Actions.
+Pushing a `v*` tag makes GitHub Actions publish a release with the `.rpm`.

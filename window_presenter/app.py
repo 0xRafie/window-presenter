@@ -196,6 +196,8 @@ class ControlWindow(Adw.ApplicationWindow):
         add("f", when_not_typing(lambda: self.freeze.activate()))
         for number in range(1, 10):
             add(str(number), when_not_typing(lambda n=number: self._present_number(n)))
+        if window is not self:  # a quick way out if it covers the wrong screen
+            add("Escape", lambda: self.present_button.set_active(False))
         window.add_controller(controller)
 
     def _refresh_devices(self):
