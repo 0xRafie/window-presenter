@@ -221,6 +221,7 @@ impl Control {
             glib::Propagation::Proceed,
             move |_| control.on_close()
         ));
+        control.enable_extension();
         control
     }
 
@@ -584,7 +585,6 @@ impl Control {
             }));
             self.place_mirror();
             window.present();
-            self.enable_extension();
         } else if !active && let Some(mirror) = self.mirror.take() {
             self.record.set_active(false);
             self.app.uninhibit(mirror.inhibitor);
@@ -603,7 +603,7 @@ impl Control {
                 "EnableExtension",
                 Some(&(EXTENSION,).to_variant()),
                 None,
-                gio::DBusCallFlags::NO_AUTO_START,
+                gio::DBusCallFlags::NONE,
                 -1,
                 gio::Cancellable::NONE,
                 |_| (),
