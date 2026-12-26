@@ -2,6 +2,7 @@
 
 mod capture;
 mod mirror;
+mod recorder;
 
 type Error = Box<dyn std::error::Error>;
 
