@@ -65,19 +65,28 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard stream === self.stream, !frozen,
               let surface = buffer.imageBuffer.flatMap({ CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() }),
               let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
-              let content = rect(info[.contentRect]), let zoom = info[.contentScale] as? CGFloat, zoom > 0
+              let content = rect(info[.contentRect]), let zoom = info[.contentScale] as? CGFloat, zoom > 0,
+              let density = info[.scaleFactor] as? CGFloat
         else { return }
         let real = CGSize(width: content.width / zoom, height: content.height / zoom)
         // Mission Control and minimizing hand over the window shrunken and shifted. Keep the last whole picture meanwhile.
         if let drawn = rect(info[.screenRect]), !near(drawn.size, real), layers[0].contents != nil { return }
-        if !near(real, size) {
+        // The window changed size, or moved between a Retina screen and an ordinary one.
+        if !near(real, size) || density != scale {
             size = real
+            scale = density
             fit()
             stream.updateConfiguration(configuration) { _ in }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for layer in layers { layer.contents = surface }
+        // The picture fills only a part of the frame until the new size takes effect.
+        let used = CGRect(x: 0, y: 0, width: min(1, content.maxX * density / CGFloat(IOSurfaceGetWidth(surface))),
+                          height: min(1, content.maxY * density / CGFloat(IOSurfaceGetHeight(surface))))
+        for layer in layers {
+            layer.contents = surface
+            layer.contentsRect = used
+        }
         CATransaction.commit()
     }
 
