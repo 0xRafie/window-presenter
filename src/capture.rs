@@ -63,7 +63,10 @@ impl Source {
         queue.set_property("max-size-buffers", 1u32);
         queue.set_property_from_str("leaky", "downstream"); // drop old frames, never build up delay
         // Graphics cards send DMABuf frames, which videocrop cannot handle: copy them to
-        // normal memory first. The crop is read before that copy.
+        // normal memory first. The crop is read before that copy. A frame that needs no crop,
+        // like a fullscreen window, reaches GTK in that same memory, and GTK then draws
+        // anything but RGBA in wrong colours.
+        let rgba = caps_filter("video/x-raw(memory:GLMemory),format=RGBA")?;
         let normal_memory = caps_filter("video/x-raw")?;
         let crop = make("videocrop")?;
         let queue_src = queue.static_pad("src").expect("a queue has a src pad");
@@ -76,8 +79,6 @@ impl Source {
                 gst::PadProbeReturn::Ok
             }
         });
-        // Drawing YUV camera pictures after that copy gives wrong colours, so always draw RGB.
-        let rgb = caps_filter("video/x-raw,format=(string){BGRx,BGRA,RGBx,RGBA}")?;
         let sink = make("gtk4paintablesink")?;
         sink.set_property("sync", false);
 
@@ -86,11 +87,11 @@ impl Source {
             queue,
             make("glupload")?,
             make("glcolorconvert")?,
+            rgba,
             make("gldownload")?,
             normal_memory,
             crop,
             make("videoconvert")?,
-            rgb,
             sink.clone(),
         ];
         let pipeline = gst::Pipeline::new();
@@ -331,15 +332,26 @@ mod tests {
         shows_only_the_window("glupload ! glcolorconvert");
     }
 
-    #[gtk::test]
-    fn a_yuv_camera_keeps_its_colours() {
-        let camera = element(
-            "videotestsrc is-live=true pattern=solid-color foreground-color=0xffff00ff \
-             ! video/x-raw,format=YUY2,width=160,height=120 ! identity",
-        );
-        let source = Source::new("Camera", camera.upcast(), None).unwrap();
+    /// The colours the audience sees when a source sends nothing but `argb`.
+    fn colours_of(format: &str, argb: &str) -> Vec<[u8; 3]> {
+        let picture = element(&format!(
+            "videotestsrc is-live=true pattern=solid-color foreground-color={argb} \
+             ! video/x-raw,format={format},width=160,height=120 ! identity"
+        ));
+        let source = Source::new("Picture", picture.upcast(), None).unwrap();
         let (_, colours) = drawn(&source);
         source.stop();
+        colours
+    }
+
+    #[gtk::test]
+    fn a_fullscreen_window_keeps_its_colours() {
+        assert_eq!(colours_of("BGRx", "0xffff0000"), [RED]);
+    }
+
+    #[gtk::test]
+    fn a_yuv_camera_keeps_its_colours() {
+        let colours = colours_of("YUY2", "0xffff00ff");
         let magenta = |[red, green, blue]: &[u8; 3]| *red > 245 && *green < 10 && *blue > 245;
         assert!(colours.iter().all(magenta), "{colours:?}");
     }

@@ -24,7 +24,7 @@ BLACK = (0, 0, 0)
 # Places on the laptop screen. The app opens in the middle of it at 900x600.
 ADD, CANCEL, SHARE = (590, 279), (678, 328), (1245, 329)
 SCREENS, PRESENT, FLIP, RECORD = (630, 832), (802, 832), (1050, 832), (1387, 833)
-CAMERA = (620, 362)
+CAMERA, SIDE = (620, 362), (560, 770)
 CARD = [(900, 440), (1230, 440)]
 NAME = [(780, 538), (1110, 538)]
 TRASH = [(1037, 538), (1367, 538)]
@@ -189,6 +189,15 @@ class Check:
             and near(desktop.shot(1).pixel(500, 100), RED)))
         red.send_signal(signal.SIGUSR1)
         self.audience_sees("and wide again", RED, BLUE)
+        red.send_signal(signal.SIGUSR2)  # now it covers the control window too
+        self.expect("a window that goes full screen fills the projector", self.until(
+            lambda: not near(desktop.shot(1).pixel(*EDGE), BLACK, 5)))
+        self.audience_sees("in the right colours", RED, BLUE)
+        red.send_signal(signal.SIGUSR2)
+        self.expect("and small again", self.until(
+            lambda: near(desktop.shot(1).pixel(*EDGE), BLACK, 5)))
+        self.audience_sees("in the right colours as well", RED, BLUE)
+        desktop.click(*SIDE)  # brings the control window back to the front
 
         name = (NAME[1][0] - 60, NAME[1][1] - 12, NAME[1][0] + 100, NAME[1][1] + 12)
         before = desktop.shot(0).region(*name)

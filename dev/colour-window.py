@@ -1,6 +1,7 @@
 """A plain window for the GUI check: two colours side by side and a running counter.
 
-usage: colour-window.py TITLE LEFT RIGHT   (CSS colours). SIGUSR1 switches wide <-> tall.
+usage: colour-window.py TITLE LEFT RIGHT   (CSS colours). SIGUSR1 switches wide <-> tall,
+SIGUSR2 full screen on and off.
 """
 import signal
 import sys
@@ -42,8 +43,13 @@ def activate(app):
         window.set_default_size(height, width)
         return True
 
+    def fill():
+        window.unfullscreen() if window.is_fullscreen() else window.fullscreen()
+        return True
+
     GLib.timeout_add(100, tick)
     GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, turn)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, fill)
     window.present()
 
 
