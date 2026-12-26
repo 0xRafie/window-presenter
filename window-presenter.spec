@@ -9,6 +9,8 @@ BuildArch:      noarch
 BuildRequires:  python3-devel
 BuildRequires:  desktop-file-utils
 Requires:       python3-gobject
+Requires:       gobject-introspection
+Requires:       graphene
 Requires:       gtk4
 Requires:       libadwaita
 Requires:       libportal
