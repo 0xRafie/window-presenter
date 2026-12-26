@@ -42,8 +42,7 @@ final class Remote: NSPanel {
     /// Bottom right of the laptop's screen, unless it was moved.
     func appear() {
         guard !isVisible else { return }
-        let own = NSScreen.screens.first { !NSScreen.external.contains($0) }
-        if let area = own?.visibleFrame, !placed || !area.intersects(frame) {
+        if let area = NSScreen.own?.visibleFrame, !placed || !area.intersects(frame) {
             layoutIfNeeded()
             placed = true
             setFrameOrigin(.init(x: area.maxX - frame.width - 16, y: area.minY + 16))

@@ -3,11 +3,10 @@ import AppKit
 extension NSScreen {
     var displayID: CGDirectDisplayID { deviceDescription[.init("NSScreenNumber")] as! CGDirectDisplayID }
 
-    /// Screens other than the laptop's own, or other than the main one on a desktop Mac.
-    static var external: [NSScreen] {
-        let own = screens.first { CGDisplayIsBuiltin($0.displayID) != 0 } ?? screens.first
-        return screens.filter { $0 != own }
-    }
+    /// The laptop's own screen, or the main one on a desktop Mac.
+    static var own: NSScreen? { screens.first { CGDisplayIsBuiltin($0.displayID) != 0 } ?? screens.first }
+
+    static var external: [NSScreen] { screens.filter { $0 != own } }
 }
 
 /// A screen that exists only in software, for practising without a projector. It disappears with this object.

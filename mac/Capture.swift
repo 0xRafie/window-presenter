@@ -16,8 +16,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         try await start(SCContentFilter(desktopIndependentWindow: window), framesPerSecond: 60, cursor: cursor)
     }
 
-    func start(screen: SCDisplay) async throws {
-        try await start(SCContentFilter(display: screen, excludingWindows: []), framesPerSecond: 15, cursor: true)
+    func start(screen: SCDisplay, without apps: [SCRunningApplication], framesPerSecond: Int32) async throws {
+        try await start(SCContentFilter(display: screen, excludingApplications: apps, exceptingWindows: []), framesPerSecond: framesPerSecond, cursor: true)
     }
 
     func stop() {

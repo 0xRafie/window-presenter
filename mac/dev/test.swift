@@ -115,6 +115,8 @@ func missionControl(_ open: Bool) async {
     await sees("shortcut-shows-the-front-window", "bbbbk", at: whole)
     second.title = "Presenter View"
     window.title = "Slide Show"
+    await wait(4.5)
+    await sees("a-slide-show-appears-by-itself", "rbrbk", at: whole)
     press(35)
     await wait(2.5)
     await sees("shortcut-never-shows-the-presenter-view", "rbrbk", at: whole)
@@ -140,6 +142,18 @@ func missionControl(_ open: Bool) async {
     press(11)
     await wait(1)
 
+    press(1) // Control-Option-S: the whole screen
+    await wait(2.5)
+    let mac = NSScreen.screens[0].frame, p = projector()!.frame, zoom = min(p.width / mac.width, p.height / mac.height)
+    func place(_ share: Double) -> (Double, Double) {
+        let x = window.frame.minX + window.frame.width * share, y = mac.maxY - window.frame.midY
+        return (0.5 + (x - mac.width / 2) * zoom / p.width, 0.5 + (y - mac.height / 2) * zoom / p.height)
+    }
+    await sees("shortcut-shows-the-whole-screen", "rb", at: [place(0.25), place(0.75)])
+    press(35)
+    await wait(2.5)
+    await sees("and-one-window-again", "rbrbk", at: whole)
+
     window.setContentSize(.init(width: 900, height: 240))
     await wait(2)
     await sees("resized", "rbkk", at: [(0.02, 0.5), (0.98, 0.5), (0.2, 0.05), (0.8, 0.95)])
@@ -155,9 +169,14 @@ func missionControl(_ open: Bool) async {
     window.setFrameOrigin(home)
 
     window.miniaturize(nil)
-    await wait(2)
+    await wait(5)
     await sees("minimized", "rbrbk", at: whole)
     window.deminiaturize(nil)
+    await wait(1.5)
+    NSApplication.shared.hide(nil)
+    await wait(4)
+    await sees("hidden-app", "rbrbk", at: whole)
+    NSApplication.shared.unhide(nil)
     await wait(1.5)
     window.close()
     window = nil

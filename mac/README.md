@@ -20,7 +20,10 @@ macOS asks once for **Screen & System Audio Recording**. Allow it, then open the
 2. Click a window. It appears on the projector right away. Click another one to switch.
 3. Or stay in the app you are using and press `⌃⌥P`: the window in front of you goes to the projector.
 
-With PowerPoint the slides are shown, never the Presenter View with your notes.
+With PowerPoint the slides are shown, never the Presenter View with your notes. A slide show that starts while the
+projector view is open appears by itself.
+
+**Show the whole Mac screen** (`⌃⌥S`) shows everything instead, also your notes, notifications and Mission Control.
 
 A small panel on the Mac shows what the audience sees while you work in other apps.
 
