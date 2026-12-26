@@ -1,13 +1,22 @@
 import AppKit
 
+/// A picture that moves its window when it is dragged.
+private final class Handle: NSView {
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+}
+
 /// The small panel on the laptop while presenting: the audience's picture and the main buttons, above every other app.
 @MainActor
 final class Remote: NSPanel {
-    let picture = NSView()
+    let picture: NSView = Handle()
+    private let onClose: () -> Void
     private let row: NSStackView
     private var placed = false
 
-    init(buttons: [NSButton]) {
+    init(buttons: [NSButton], onClose: @escaping () -> Void) {
+        self.onClose = onClose
         for button in buttons { button.controlSize = .small }
         row = NSStackView(views: buttons)
         row.spacing = 6
@@ -23,7 +32,12 @@ final class Remote: NSPanel {
         picture.wantsLayer = true
         picture.layer!.backgroundColor = NSColor.black.cgColor
         picture.layer!.contentsGravity = .resizeAspect
-        for part in [picture, row] {
+        picture.toolTip = "Drag to move"
+        let hide = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Hide this panel")!, target: self, action: #selector(hidePanel))
+        hide.isBordered = false
+        hide.symbolConfiguration = .init(pointSize: 18, weight: .regular).applying(.init(paletteColors: [.white, .black.withAlphaComponent(0.65)]))
+        hide.toolTip = "Hide this panel. Sharing goes on."
+        for part in [picture, row, hide] {
             part.translatesAutoresizingMaskIntoConstraints = false
             contentView!.addSubview(part)
         }
@@ -33,13 +47,19 @@ final class Remote: NSPanel {
             picture.trailingAnchor.constraint(equalTo: contentView!.trailingAnchor),
             picture.heightAnchor.constraint(equalTo: picture.widthAnchor, multiplier: 9.0 / 16),
             picture.widthAnchor.constraint(equalToConstant: 264),
+            hide.topAnchor.constraint(equalTo: picture.topAnchor, constant: 6),
+            hide.trailingAnchor.constraint(equalTo: picture.trailingAnchor, constant: -6),
             row.topAnchor.constraint(equalTo: picture.bottomAnchor, constant: 9),
             row.centerXAnchor.constraint(equalTo: contentView!.centerXAnchor),
             row.bottomAnchor.constraint(equalTo: contentView!.bottomAnchor, constant: -9),
         ])
+        placed = setFrameUsingName("panel")
+        setFrameAutosaveName("panel")
     }
 
-    /// Bottom right of the laptop's screen, unless it was moved.
+    @objc private func hidePanel() { onClose() }
+
+    /// Where it was left, or bottom right of the laptop's screen the first time.
     func appear() {
         guard !isVisible else { return }
         if let area = NSScreen.own?.visibleFrame, !placed || !area.intersects(frame) {

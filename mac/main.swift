@@ -17,6 +17,8 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private var picturesTaken = Date.distantPast
     private var presenting = false
     private var shown: Source?
+    /// Picked while nothing is shared. The audience sees it after Present now.
+    private var chosen: Source?
     private var shownApp: pid_t?
     private var shownName = ""
     /// The windows of the shared desktop that are captured now.
@@ -36,6 +38,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     private let audience = AudienceWindow()
     private let outline = Outline()
+    private lazy var picker = Picker { [weak self] in self?.picked($0) }
+    /// Presenter Views, which hold the speaker notes. The audience must never see them.
+    private var secret: [CGWindowID] = []
     private var capture: Capture?
     private var preview: Capture?
 
@@ -43,7 +48,10 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private let search = NSSearchField()
     private let screenMenu = NSPopUpButton()
     private let tabs = NSSegmentedControl(labels: ["Windows", "Screens"], trackingMode: .selectOne, target: nil, action: nil)
-    private lazy var stopButton = StopButton("Stop sharing", size: 13, target: self, action: #selector(stop))
+    private lazy var stopButton = PillButton("Stop sharing", colour: .systemRed, size: 13, target: self, action: #selector(stop))
+    private lazy var presentButton = PillButton("Present now", colour: .systemBlue, size: 13, target: self, action: #selector(presentChosen))
+    private let pickButton = NSButton(title: "Pick on screen…", target: nil, action: nil)
+    private let panelBox = NSButton(checkboxWithTitle: "Small panel while sharing", target: nil, action: nil)
     private let blackButton = NSButton(title: "Black", target: nil, action: nil)
     private let freezeButton = NSButton(title: "Freeze", target: nil, action: nil)
     private let flipButton = NSButton(title: "Flip", target: nil, action: nil)
@@ -57,9 +65,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private lazy var remote = Remote(buttons: [
         NSButton(title: "Black", target: self, action: #selector(flipBlack)),
         NSButton(title: "Freeze", target: self, action: #selector(flipFreeze)),
-        StopButton("Stop", size: 11, target: self, action: #selector(stopFromPanel)),
+        PillButton("Stop", colour: .systemRed, size: 11, target: self, action: #selector(stopFromPanel)),
         NSButton(title: "Change", target: self, action: #selector(openControl)),
-    ])
+    ], onClose: { [weak self] in self?.panelBox.performClick(nil) })
 
     // MARK: Start
 
@@ -119,16 +127,17 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
         let own = ProcessInfo.processInfo.processIdentifier
+        secret = content.windows.filter { $0.title?.contains("Presenter View") == true }.map(\.windowID)
         let found = content.windows.filter { window in
             guard let app = window.owningApplication, app.processID != own, let title = window.title, !title.isEmpty else { return false }
-            // PowerPoint's Presenter View holds the speaker notes, which the audience must never see.
-            if title.contains("Presenter View") { return false }
+            if secret.contains(window.windowID) { return false }
             return window.frame.width >= 200 && window.frame.height >= 150 && isOpen(window.windowID, app: app.processID)
                 && NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
         }.sorted { (rank($0), name($0), $0.windowID) < (rank($1), name($1), $1.windowID) }
         guard found.map(\.windowID) != windows.map(\.windowID) || found.map(\.title) != windows.map(\.title) else { return }
         let before = Set(windows.filter(isSlideShow).map(\.windowID))
         windows = found
+        if case .window(let id) = chosen, window(id) == nil { chosen = nil }
         grid.reloadData()
         update()
         // A slide show that starts during a presentation is what the audience came for.
@@ -237,7 +246,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             icon = NSImage(systemSymbolName: "display", accessibilityDescription: nil)
             picture = screenPictures[id]
         }
-        card.fill(name: name(source), key: key, icon: icon, picture: picture, live: source == shown)
+        card.fill(name: name(source), key: key, icon: icon, picture: picture, mark: source == shown ? .live : source == chosen && !presenting ? .chosen : .none)
     }
 
     private func refreshCards() {
@@ -250,7 +259,41 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {
         guard let path = paths.first else { return }
         collectionView.deselectItems(at: paths)
-        present(listed[path.item])
+        choose(listed[path.item])
+    }
+
+    /// A click never starts sharing by itself. Once the audience is watching, it switches at once.
+    private func choose(_ source: Source) {
+        if presenting { return present(source) }
+        chosen = source
+        update()
+    }
+
+    @objc private func presentChosen() { if !presenting, let chosen { present(chosen) } }
+
+    // MARK: Picking on the screen itself
+
+    @objc private func pickOnScreen() {
+        Task {
+            await reload()
+            control.orderOut(nil) // it would cover what the presenter wants to point at
+            picker.open(tabs.selectedSegment == 0 ? .window : .display, without: secret)
+        }
+    }
+
+    /// The Share button in the picker already was the "present now", so this shows it at once.
+    private func picked(_ source: Source?) {
+        guard let source else { return openControl() }
+        Task {
+            await reload()
+            if case .window(let id) = source, window(id) == nil {
+                NSSound.beep()
+                return openControl()
+            }
+            present(source)
+            control.orderBack(nil)
+            showRemote()
+        }
     }
 
     // MARK: Presenting
@@ -384,6 +427,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     @objc private func stop() {
         guard presenting else { return }
         presenting = false
+        chosen = shown ?? chosen
         shown = nil
         capture?.stop()
         capture = nil
@@ -411,7 +455,16 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     }
 
     func windowDidBecomeKey(_ notification: Notification) { remote.orderOut(nil) }
-    func windowDidResignKey(_ notification: Notification) { if presenting { remote.appear() } }
+    func windowDidResignKey(_ notification: Notification) { showRemote() }
+
+    private func showRemote() {
+        if presenting, panelBox.state == .on, !control.isKeyWindow { remote.appear() } else { remote.orderOut(nil) }
+    }
+
+    @objc private func togglePanel() {
+        UserDefaults.standard.set(panelBox.state == .off, forKey: "noPanel")
+        showRemote()
+    }
 
     private func stream(_ start: @escaping (Capture) async throws -> Void) {
         capture?.stop()
@@ -454,8 +507,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private func key(_ event: NSEvent) -> Bool {
         guard event.window === control, event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               !(control.firstResponder is NSText), let pressed = event.charactersIgnoringModifiers?.lowercased() else { return false }
-        if let number = Int(pressed), number >= 1, number <= listed.count { present(listed[number - 1]); return true }
-        guard presenting else { return false }
+        if let number = Int(pressed), number >= 1, number <= listed.count { choose(listed[number - 1]); return true }
+        guard presenting else {
+            if pressed == "\r", chosen != nil { presentChosen(); return true }
+            return false
+        }
         switch pressed {
         case "\u{1b}": stop()
         case "b": blackButton.performClick(nil)
@@ -530,13 +586,15 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         blackButton.isEnabled = presenting
         freezeButton.isEnabled = presenting && capture != nil
         stopButton.isHidden = !presenting
+        presentButton.isHidden = presenting
+        presentButton.isEnabled = chosen != nil && CGPreflightScreenCaptureAccess()
         idle.isHidden = presenting
         previewView.layer!.opacity = presenting ? 1 : 0.25
         refreshCards()
-        if !presenting { remote.orderOut(nil) } else if !control.isKeyWindow { remote.appear() }
+        showRemote()
         let (colour, title, detail) = state
         light.layer!.backgroundColor = colour.cgColor
-        banner.layer!.backgroundColor = colour.withAlphaComponent(presenting ? 0.22 : 0.12).cgColor
+        banner.layer!.backgroundColor = colour.withAlphaComponent(presenting || chosen != nil ? 0.22 : 0.12).cgColor
         headline.stringValue = title
         status.stringValue = detail
         status.toolTip = detail
@@ -549,7 +607,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             return (.systemOrange, "Permission needed", "Allow Window Presenter in System Settings → Privacy & Security → Screen Recording, then open it again.")
         }
         guard presenting else {
-            return (.systemGray, "Not sharing", target == nil ? "No projector connected. Click a \(thing) to try it anyway." : "Click a \(thing) to show it to the audience.")
+            let place = target == nil ? " No projector is connected, so this is only a try." : ""
+            guard let chosen else { return (.systemGray, "Not sharing", "Choose a \(thing), then press Present now." + place) }
+            return (.systemBlue, "Ready: \(name(chosen))", "The audience sees nothing yet. Press Present now." + place)
         }
         if target == nil { return (.systemOrange, "No projector", "This macOS version cannot make a practice projector. Connect HDMI.") }
         if targetScreen == nil { return (.systemOrange, "The projector is disconnected", "The picture returns when you connect it.") }
@@ -603,11 +663,22 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         screenMenu.controlSize = .large
         screenMenu.target = self
         screenMenu.action = #selector(chooseScreen)
+        pickButton.controlSize = .large
+        pickButton.bezelStyle = .rounded
+        pickButton.target = self
+        pickButton.action = #selector(pickOnScreen)
+        pickButton.toolTip = "Point at the window itself, like in Zoom or Teams"
+        pickButton.isHidden = !Picker.works
         tabs.selectedSegment = 0
         tabs.controlSize = .large
         tabs.target = self
         tabs.action = #selector(changeTab)
         stopButton.toolTip = "Close the projector view (Esc)"
+        presentButton.toolTip = "Show it to the audience (Return)"
+        panelBox.state = UserDefaults.standard.bool(forKey: "noPanel") ? .off : .on
+        panelBox.target = self
+        panelBox.action = #selector(togglePanel)
+        panelBox.toolTip = "Shows what the audience sees while you work in other apps. Drag it anywhere."
         for view in [banner, light] { view.wantsLayer = true }
         banner.layer!.cornerRadius = 10
         light.layer!.cornerRadius = 6
@@ -625,15 +696,15 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         control.title = "Window Presenter"
         control.isReleasedWhenClosed = false
         control.delegate = self
-        control.contentMinSize = .init(width: 610, height: 420)
+        control.contentMinSize = .init(width: 760, height: 420)
         let root = control.contentView!
         let buttons = NSStackView(views: [blackButton, freezeButton, flipButton])
         buttons.distribution = .fillEqually
-        for part in [light, headline, status, stopButton] {
+        for part in [light, headline, status, stopButton, presentButton] {
             part.translatesAutoresizingMaskIntoConstraints = false
             banner.addSubview(part)
         }
-        for part in [banner, title, previewView, idle, screenMenu, buttons, tabs, search, scroll] {
+        for part in [banner, title, previewView, idle, screenMenu, panelBox, buttons, tabs, pickButton, search, scroll] {
             part.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(part)
         }
@@ -649,6 +720,8 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             headline.leadingAnchor.constraint(equalTo: light.trailingAnchor, constant: 10),
             headline.topAnchor.constraint(equalTo: banner.topAnchor, constant: 10),
             headline.trailingAnchor.constraint(lessThanOrEqualTo: stopButton.leadingAnchor, constant: -12),
+            presentButton.trailingAnchor.constraint(equalTo: stopButton.trailingAnchor),
+            presentButton.centerYAnchor.constraint(equalTo: stopButton.centerYAnchor),
             status.leadingAnchor.constraint(equalTo: headline.leadingAnchor),
             status.topAnchor.constraint(equalTo: headline.bottomAnchor, constant: 3),
             status.trailingAnchor.constraint(lessThanOrEqualTo: stopButton.leadingAnchor, constant: -12),
@@ -657,7 +730,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             tabs.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 14),
             tabs.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 8),
             search.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
-            search.leadingAnchor.constraint(equalTo: tabs.trailingAnchor, constant: 12),
+            pickButton.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
+            pickButton.leadingAnchor.constraint(equalTo: tabs.trailingAnchor, constant: 12),
+            search.leadingAnchor.constraint(equalTo: Picker.works ? pickButton.trailingAnchor : tabs.trailingAnchor, constant: 12),
             search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             title.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
@@ -673,6 +748,8 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             screenMenu.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 12),
             screenMenu.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
             screenMenu.widthAnchor.constraint(equalTo: previewView.widthAnchor),
+            panelBox.topAnchor.constraint(equalTo: screenMenu.bottomAnchor, constant: 12),
+            panelBox.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
             scroll.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: previewView.trailingAnchor, constant: 12),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),

@@ -1,6 +1,8 @@
 import AppKit
 
-/// One window in the grid: its picture and its name. The one on the projector has a coloured frame.
+enum Mark { case none, chosen, live }
+
+/// One window in the grid: its picture and its name. The chosen one has a blue frame, the one on the projector a green one.
 @MainActor
 final class Card: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("card")
@@ -42,17 +44,17 @@ final class Card: NSCollectionViewItem {
         ])
     }
 
-    func fill(name: String, key: Int, icon image: NSImage?, picture preview: CGImage?, live: Bool) {
+    func fill(name: String, key: Int, icon image: NSImage?, picture preview: CGImage?, mark: Mark) {
         label.stringValue = name
         number.stringValue = key <= 9 ? "\(key)" : ""
         view.toolTip = name
         icon.image = image
         picture.layer!.contents = preview
-        view.layer!.borderWidth = live ? 3 : 0
-        view.layer!.borderColor = NSColor.controlAccentColor.cgColor
+        view.layer!.borderWidth = mark == .none ? 0 : 3
+        view.layer!.borderColor = (mark == .live ? NSColor.systemGreen : .controlAccentColor).cgColor
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.button)
         view.setAccessibilityLabel(name)
-        view.setAccessibilityValue(live ? "On the projector" : "")
+        view.setAccessibilityValue(mark == .live ? "On the projector" : mark == .chosen ? "Chosen" : "")
     }
 }

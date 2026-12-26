@@ -94,6 +94,19 @@ func missionControl(_ open: Bool) async {
     let app = run(presenter, ["--practice", "--show", "Test window"])
     await wait(5)
     await sees("shown", "rbrbk", at: whole)
+    NSRunningApplication(processIdentifier: app.processIdentifier)?.activate()
+    await wait(1)
+    press(53, []) // Esc: stop
+    await wait(1)
+    let stopped = await picture("stopped").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
+    check("Esc stops sharing", stopped != nil && stopped != "rbrbk", stopped ?? "no picture")
+    press(18, []) // 1: choose the first window, which is the one shown before
+    await wait(1.5)
+    let chosen = await picture("chosen").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
+    check("choosing a window does not show it yet", chosen == stopped, chosen ?? "no picture")
+    press(36, []) // Return: Present now
+    await wait(2.5)
+    await sees("present-now-shows-it", "rbrbk", at: whole)
     await missionControl(true)
     await sees("mission-control", "rbrbk", at: whole)
     await missionControl(false)
