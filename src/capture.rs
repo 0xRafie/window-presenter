@@ -9,6 +9,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::Error;
+use crate::portal::Share;
 
 mod imp {
     use super::*;
@@ -46,6 +47,7 @@ glib::wrapper! {
 pub struct Running {
     pipeline: gst::Pipeline,
     _watch: gst::bus::BusWatchGuard,
+    _share: Option<Share>,
 }
 
 impl Drop for Running {
@@ -55,8 +57,8 @@ impl Drop for Running {
 }
 
 impl Source {
-    /// Starts showing what `element` sends.
-    pub fn new(name: &str, element: gst::Element) -> Result<Self, Error> {
+    /// Starts showing what `element` sends. Windows come with the `share` it belongs to.
+    pub fn new(name: &str, element: gst::Element, share: Option<Share>) -> Result<Self, Error> {
         let queue = make("queue")?;
         queue.set_property("max-size-buffers", 1u32);
         queue.set_property_from_str("leaky", "downstream"); // drop old frames, never build up delay
@@ -124,6 +126,7 @@ impl Source {
         let running = Running {
             pipeline,
             _watch: watch,
+            _share: share,
         };
         source.imp().sink.set(sink).expect("set only here");
         source.imp().running.replace(Some(running));
@@ -309,7 +312,7 @@ mod tests {
     }
 
     fn shows_only_the_window(memory: &str) {
-        let source = Source::new("Window", window_in_screen(memory)).unwrap();
+        let source = Source::new("Window", window_in_screen(memory), None).unwrap();
         let (size, colours) = drawn(&source);
         source.stop();
         assert_eq!(size, (64, 40));
@@ -334,7 +337,7 @@ mod tests {
             "videotestsrc is-live=true pattern=solid-color foreground-color=0xffff00ff \
              ! video/x-raw,format=YUY2,width=160,height=120 ! identity",
         );
-        let source = Source::new("Camera", camera.upcast()).unwrap();
+        let source = Source::new("Camera", camera.upcast(), None).unwrap();
         let (_, colours) = drawn(&source);
         source.stop();
         let magenta = |[red, green, blue]: &[u8; 3]| *red > 245 && *green < 10 && *blue > 245;
@@ -343,7 +346,12 @@ mod tests {
 
     #[gtk::test]
     fn a_source_ends_once() {
-        let source = Source::new("Camera", element("videotestsrc is-live=true").upcast()).unwrap();
+        let source = Source::new(
+            "Camera",
+            element("videotestsrc is-live=true").upcast(),
+            None,
+        )
+        .unwrap();
         let ended = Rc::new(Cell::new(0));
         source.connect_ended(glib::clone!(
             #[strong]

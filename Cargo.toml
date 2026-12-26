@@ -7,6 +7,10 @@ description = "Show a single window on the projector"
 repository = "https://github.com/0xRafie/window-presenter"
 
 [dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_4"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "gtk4_wayland", "screencast"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+glib-unix = "0.22"
 gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
 gst-video = { package = "gstreamer-video", version = "0.25" }
