@@ -1,0 +1,267 @@
+"""Uses the app like a person would, in the headless GNOME, and checks both screens.
+
+usage: gui-check.py COMMAND...   for example: gui-check.py window-presenter
+Every check prints ok or FAIL. Screenshots of failures go to /tmp/gui-check/.
+"""
+import glob
+import os
+import signal
+import subprocess
+import sys
+import time
+
+from gi.repository import GLib
+
+from desktop import Desktop
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = "/tmp/gui-check"
+RED, BLUE, GREEN, YELLOW, MAGENTA = (
+    (255, 0, 0), (0, 0, 255), (0, 128, 0), (255, 255, 0), (255, 0, 255)
+)
+BLACK = (0, 0, 0)
+
+# Places on the laptop screen. The app opens in the middle of it at 900x600.
+ADD, CANCEL, SHARE = (590, 279), (678, 328), (1245, 329)
+SCREENS, PRESENT, FLIP, RECORD = (630, 832), (802, 832), (1050, 832), (1387, 833)
+CAMERA = (620, 362)
+CARD = [(900, 440), (1230, 440)]
+NAME = [(780, 538), (1110, 538)]
+TRASH = [(1037, 538), (1367, 538)]
+# Rows in the dialog, oldest window first; by the second time the app has two windows as well.
+GREEN_ROW, RED_ROW = 0, 2
+# Places on the projector (1280x720).
+LEFT, RIGHT, EDGE = (300, 200), (980, 200), (10, 360)
+COUNTER = (540, 320, 740, 400)
+
+
+def near(colour, wanted, slack=40):
+    return all(abs(a - b) <= slack for a, b in zip(colour, wanted))
+
+
+class Check:
+    def __init__(self, command):
+        self.command, self.failed, self.helpers = command, [], []
+        self.log = open(f"{OUT}/app.log", "wb")
+
+    def expect(self, name, passed, detail=""):
+        print("ok  " if passed else "FAIL", name, "" if passed else detail, flush=True)
+        if not passed:
+            self.failed.append(name)
+            for screen in (0, 1):
+                self.desktop.shot(screen, f"{OUT}/{len(self.failed)}-screen{screen}.png")
+
+    def until(self, test, seconds=4):
+        """Screens need a moment to follow, so retry until it holds or time is up."""
+        end = time.time() + seconds
+        while True:
+            result = test()
+            if result or time.time() > end:
+                return result
+            self.desktop.wait(0.2)
+
+    def audience_sees(self, name, left, right=None):
+        seen = []
+
+        def test():
+            picture = self.desktop.shot(1)
+            seen[:] = [picture.pixel(*LEFT), picture.pixel(*RIGHT)]
+            return near(seen[0], left) and near(seen[1], right or left)
+
+        self.expect(name, self.until(test), f"left and right are {seen}")
+
+    def helper(self, *command, **options):
+        process = subprocess.Popen(command, **options)
+        self.helpers.append(process)
+        return process
+
+    def device(self, kind, name, picture_or_sound):
+        self.helper("gst-launch-1.0", "-q", *picture_or_sound.split(), "!", "pipewiresink",
+                    "mode=provide", "sync=false",
+                    f"stream-properties=props,media.class={kind},node.description={name}")
+
+    def colour_window(self, title, left, right):
+        return self.helper(sys.executable, f"{HERE}/colour-window.py", title, left, right)
+
+    def start_app(self):
+        self.app = subprocess.Popen(self.command, stdout=self.log, stderr=self.log)
+        self.desktop.wait(4)
+
+    def pick(self, row):
+        """Shares the window in this row of GNOME's own dialog (0 is the first window)."""
+        self.desktop.click(*ADD)
+        self.desktop.wait(1.5)
+        self.desktop.click(960, 506 + 55 * row)
+        self.desktop.wait(0.4)
+        self.desktop.click(*SHARE)
+        self.desktop.wait(1)
+
+    def recording(self, name, path, seconds):
+        info = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_name,width,height:format=duration", "-of", "csv=p=0", path],
+            capture_output=True, text=True).stdout.split()
+        sound = subprocess.run(
+            ["ffmpeg", "-i", path, "-af", "volumedetect", "-vn", "-f", "null", "-"],
+            capture_output=True, text=True).stderr
+        loudest = [line.split(": ")[1] for line in sound.splitlines() if "max_volume" in line]
+        colour = subprocess.run(
+            ["ffmpeg", "-v", "error", "-sseof", "-0.5", "-i", path, "-frames:v", "1",
+             "-vf", "crop=2:2:450:300", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
+            capture_output=True).stdout[:3]
+        passed = (
+            any(line.startswith("vp8,1920,1080") for line in info)
+            and "opus" in "".join(info)
+            and info[-1] != "N/A" and float(info[-1]) >= seconds
+            and bool(loudest) and float(loudest[0].split()[0]) > -40
+            and near(tuple(colour), RED)
+        )
+        self.expect(name, passed, f"{info} {loudest} {tuple(colour)}")
+
+    def run(self):
+        self.device("Video/Source", "TestCam",
+                    "videotestsrc is-live=true pattern=solid-color foreground-color=0xffff00ff "
+                    "! video/x-raw,format=YUY2,width=640,height=400,framerate=30/1")
+        self.device("Audio/Source", "TestMic",
+                    "audiotestsrc is-live=true volume=0.3 ! audio/x-raw,format=S16LE,rate=48000,channels=1")
+        green = self.colour_window("Green", "#008000", "#ffff00")
+        time.sleep(1.5)
+        red = self.colour_window("Red", "#ff0000", "#0000ff")
+        time.sleep(1.5)
+        self.desktop = Desktop()
+        desktop = self.desktop
+        wallpaper = desktop.shot(1).pixel(*LEFT)
+        self.start_app()
+
+        desktop.click(*SCREENS)  # the projector is the second screen in the list
+        desktop.wait(0.5)
+        for key in ("Home", "Down", "Return"):
+            desktop.key(key)
+        desktop.click(*ADD)
+        desktop.wait(1.5)
+        desktop.click(*CANCEL)
+        desktop.wait(0.7)
+        self.expect("cancelling the dialog changes nothing",
+                    self.app.poll() is None and near(desktop.shot(1).pixel(*LEFT), wallpaper))
+
+        self.pick(GREEN_ROW)
+        self.audience_sees("a shared window fills the projector", GREEN, YELLOW)
+        self.expect("it keeps its shape, with black at the sides",
+                    near(desktop.shot(1).pixel(*EDGE), BLACK, 5))
+        self.pick(RED_ROW)
+        self.audience_sees("a second window takes over", RED, BLUE)
+        desktop.key("1")
+        self.audience_sees("key 1 shows the first window", GREEN, YELLOW)
+        desktop.click(*CARD[1])
+        self.audience_sees("a click shows the second window", RED, BLUE)
+
+        desktop.key("b")
+        self.audience_sees("Black hides everything", BLACK)
+        desktop.key("b")
+        self.audience_sees("Black again brings it back", RED, BLUE)
+        moving = lambda: desktop.shot(1).region(*COUNTER) != (
+            desktop.wait(0.5), desktop.shot(1).region(*COUNTER))[1]
+        self.expect("the picture is live", moving())
+        desktop.key("f")
+        desktop.wait(0.4)
+        self.expect("Freeze holds the picture", not moving())
+        desktop.key("f")
+        desktop.wait(0.4)
+        self.expect("Freeze again lets it run", moving())
+        desktop.click(*FLIP)
+        self.audience_sees("Flip swaps left and right", BLUE, RED)
+        desktop.click(*FLIP)
+        self.audience_sees("Flip again swaps back", RED, BLUE)
+
+        desktop.click(*PRESENT)
+        self.audience_sees("Present closes the projector view", wallpaper)
+        desktop.click(*PRESENT)
+        self.audience_sees("Present opens it again", RED, BLUE)
+        desktop.wait(0.5)
+        desktop.key("Escape")
+        self.audience_sees("Esc closes the projector view", wallpaper)
+        desktop.click(*PRESENT)
+        self.audience_sees("and Present still works after Esc", RED, BLUE)
+
+        red.send_signal(signal.SIGUSR1)
+        self.expect("a window that turns tall stays whole", self.until(
+            lambda: near(desktop.shot(1).pixel(*LEFT), BLACK, 5)
+            and near(desktop.shot(1).pixel(500, 100), RED)))
+        red.send_signal(signal.SIGUSR1)
+        self.audience_sees("and wide again", RED, BLUE)
+
+        name = (NAME[1][0] - 60, NAME[1][1] - 12, NAME[1][0] + 100, NAME[1][1] + 12)
+        before = desktop.shot(0).region(*name)
+        desktop.click(*NAME[1], times=2)
+        for key in ("b", "f", "1", "Return"):
+            desktop.key(key)
+        desktop.wait(0.5)
+        self.expect("a window can be renamed", desktop.shot(0).region(*name) != before)
+        self.audience_sees("typing a name triggers no shortcut", RED, BLUE)
+
+        desktop.click(*CARD[0])
+        self.audience_sees("back to the first window", GREEN, YELLOW)
+        green.terminate()
+        self.audience_sees("a closed window leaves a black screen", BLACK)
+        text = desktop.shot(1)
+        self.expect("that says sharing stopped",
+                    any(max(text.pixel(x, y)) > 90 for x in range(560, 720) for y in range(345, 375)))
+        desktop.click(*CARD[0])
+        self.audience_sees("the other window is still there", RED, BLUE)
+
+        desktop.click(*CAMERA)
+        self.audience_sees("a camera can be shown", MAGENTA)
+        desktop.click(*TRASH[1])
+        self.audience_sees("the trash button stops it", BLACK)
+        desktop.click(*CARD[0])
+        self.audience_sees("and the window comes back", RED, BLUE)
+
+        videos = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or os.path.expanduser("~")
+        for old in glob.glob(f"{videos}/presentation_*.webm"):
+            os.remove(old)
+        files = lambda: sorted(glob.glob(f"{videos}/presentation_*.webm"))
+        desktop.click(*RECORD)
+        desktop.wait(3)
+        desktop.click(*RECORD)
+        desktop.wait(2)
+        found = files()
+        self.expect("recording saves one file", len(found) == 1, str(found))
+        if found:
+            self.recording("with picture and sound", found[0], 2)
+        desktop.click(*RECORD)
+        desktop.wait(3)
+        self.app.terminate()
+        try:
+            code = self.app.wait(8)
+        except subprocess.TimeoutExpired:
+            code = "still running"
+        self.expect("quitting while recording ends the app", code == 0, str(code))
+        found = files()
+        self.expect("and saves that file too", len(found) == 2, str(found))
+        if len(found) == 2:
+            self.recording("which plays as well", found[1], 2)
+        self.audience_sees("the projector is free again", wallpaper)
+        self.log.flush()
+        messages = open(self.log.name).read()
+        self.expect("the app printed no warnings",
+                    not any(word in messages for word in ("CRITICAL", "WARNING", "Traceback", "panicked")),
+                    messages[-1500:])
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    for old in glob.glob(f"{OUT}/*.png"):
+        os.remove(old)
+    check = Check(sys.argv[1:])
+    try:
+        check.run()
+    finally:
+        for process in [*check.helpers, getattr(check, "app", None)]:
+            if process and process.poll() is None:
+                process.kill()
+    print(f"{len(check.failed)} failed")
+    return bool(check.failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
