@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Window Presenter
+Comment=Show a single window on the projector
+Comment[id]=Tampilkan satu window saja di proyektor
+Exec=window-presenter
+Icon=video-display
+Categories=GTK;Utility;Presentation;
+Keywords=projector;HDMI;mirror;share;proyektor;
+StartupNotify=true
