@@ -1,0 +1,25 @@
+name: Mac app
+
+on:
+  push:
+    branches: [main, mac]
+    paths: [mac/**, .github/workflows/mac.yml]
+  pull_request:
+    paths: [mac/**, .github/workflows/mac.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: mac/build.sh
+      - run: mac/dev/test.sh
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures
+          path: mac/build/pictures
