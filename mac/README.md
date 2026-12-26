@@ -16,16 +16,25 @@ macOS asks once for **Screen & System Audio Recording**. Allow it, then open the
 
 ## How to use
 
+**Click a window. The audience sees that window and nothing else.** The rest is optional.
+
+![Connect HDMI, click a window, keep working](docs/three-steps.svg)
+
 1. Connect HDMI. In System Settings → Displays, use it as an **extended display**, not a mirror.
-2. Click a window. It appears on the projector right away. Click another one to switch.
-3. Or stay in the app you are using and press `⌃⌥P`: the window in front of you goes to the projector.
+2. Click a window in the app. It appears on the projector right away. Click another one to switch.
+3. Go on in your other apps. A small panel shows what the audience sees. **Stop** in that panel ends it.
 
-With PowerPoint the slides are shown, never the Presenter View with your notes. A slide show that starts while the
-projector view is open appears by itself.
+**No projector?** Do the same without HDMI: the app then uses a **practice projector**. It is only for trying things
+out. The Mac behaves as if a second screen is connected, so PowerPoint opens its Presenter View too.
 
-**Show the whole Mac screen** (`⌃⌥S`) shows everything instead, also your notes, notifications and Mission Control.
+**PowerPoint:** first click any window in the app, then start the slide show. The slides go to the projector by
+themselves, never the Presenter View with your notes.
 
-A small panel on the Mac shows what the audience sees while you work in other apps.
+**From any app:** press `⌃⌥P` (Control-Option-P) and the window in front of you goes to the projector.
+
+### The buttons
+
+![The app window with every part named](docs/app.svg)
 
 | Button | Key | What it does |
 |---|---|---|
@@ -34,9 +43,7 @@ A small panel on the Mac shows what the audience sees while you work in other ap
 | Black | `B`, or `⌃⌥B` in any app | Black screen for a moment |
 | Freeze | `F`, or `⌃⌥F` in any app | Hold the current picture |
 | Flip | | Mirror left and right |
-
-**No projector?** Choose **Practice projector**. The Mac then behaves as if a second screen is connected, so PowerPoint
-opens its Presenter View too, and the app shows what the audience would see.
+| Show the whole Mac screen | `⌃⌥S` in any app | Show everything, also your notes, notifications and Mission Control |
 
 ## Limits
 
