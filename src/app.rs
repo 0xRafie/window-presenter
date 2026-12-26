@@ -239,7 +239,7 @@ impl Control {
         self.flow.connect_child_activated(glib::clone!(
             #[weak(rename_to = control)]
             self,
-            move |_, child| control.present_card(|card| card.child == *child)
+            move |_, child| control.present_card(child.index() as usize)
         ));
         let empty = adw::StatusPage::builder()
             .icon_name("video-display-symbolic")
@@ -355,7 +355,7 @@ impl Control {
         });
         keys.add_shortcut(self.shortcut("f", freeze));
         for number in 1..=9 {
-            let show = unless_typing(move |control| control.present_number(number));
+            let show = unless_typing(move |control| control.present_card(number - 1));
             keys.add_shortcut(self.shortcut(&number.to_string(), show));
         }
         if window != self.window.upcast_ref::<gtk::Window>() {
@@ -430,12 +430,13 @@ impl Control {
                 if !external(screen) {
                     return "This laptop".to_owned();
                 }
-                let connector = screen.connector().unwrap_or_default();
                 let model = screen.model().filter(|model| !model.is_empty());
-                short(&format!(
-                    "{connector} · {}",
-                    model.as_deref().unwrap_or("Screen")
-                ))
+                let model = model.as_deref().unwrap_or("Screen");
+                // A screen that was only just plugged in has no name yet.
+                match screen.connector() {
+                    Some(connector) => short(&format!("{connector} · {model}")),
+                    None => short(model),
+                }
             })
             .collect();
         names.push("In a window".to_owned());
@@ -511,24 +512,12 @@ impl Control {
         self.refresh_state();
     }
 
-    fn present_number(&self, number: usize) {
+    fn present_card(&self, index: usize) {
         let source = self
             .cards
             .borrow()
-            .get(number - 1)
+            .get(index)
             .map(|card| card.source.clone());
-        if let Some(source) = source {
-            self.present_source(&source);
-        }
-    }
-
-    fn present_card(&self, wanted: impl Fn(&Card) -> bool) {
-        let cards = self.cards.borrow();
-        let source = cards
-            .iter()
-            .find(|card| wanted(card))
-            .map(|card| card.source.clone());
-        drop(cards);
         if let Some(source) = source {
             self.present_source(&source);
         }
