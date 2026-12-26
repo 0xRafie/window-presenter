@@ -130,6 +130,9 @@ class Check:
         time.sleep(1.5)
         self.desktop = Desktop()
         desktop = self.desktop
+        for _ in range(2):  # a desktop that has just started loses the first click
+            desktop.click(960, 900)
+            desktop.wait(1)
         wallpaper = desktop.shot(1).pixel(*LEFT)
         self.start_app()
 
