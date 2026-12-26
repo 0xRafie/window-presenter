@@ -87,7 +87,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
         let own = ProcessInfo.processInfo.processIdentifier
         let found = content.windows.filter { window in
-            guard let app = window.owningApplication, app.processID != own, window.title?.isEmpty == false else { return false }
+            guard let app = window.owningApplication, app.processID != own, let title = window.title, !title.isEmpty else { return false }
+            // PowerPoint's Presenter View holds the speaker notes, which the audience must never see.
+            if title.contains("Presenter View") { return false }
             return window.frame.width >= 200 && window.frame.height >= 150 && isOpen(window.windowID)
                 && NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
         }.sorted { (rank($0), name($0), $0.windowID) < (rank($1), name($1), $1.windowID) }
@@ -124,8 +126,10 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     /// Windows shown before come first, then slide shows, then the rest.
     private func rank(_ window: SCWindow) -> Int {
-        history.firstIndex(of: window.windowID) ?? (window.title?.contains("Slide Show") == true ? history.count : history.count + 1)
+        history.firstIndex(of: window.windowID) ?? (isSlideShow(window) ? history.count : history.count + 1)
     }
+
+    private func isSlideShow(_ window: SCWindow) -> Bool { window.title?.contains("Slide Show") == true }
 
     /// The windows that match the search field.
     private var listed: [SCWindow] {
@@ -183,6 +187,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private var lastShown: SCWindow? { windows.first { $0.windowID == last } }
 
     /// Shows the window the presenter is working in, from any app. From this app it is the window right behind it.
+    /// An app that runs a slide show always gives the slide show.
     private func presentFrontWindow() {
         let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
         guard let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
@@ -190,7 +195,12 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         let order = (all.filter(isFront) + all.filter { !isFront($0) }).compactMap { $0["kCGWindowNumber"] as? CGWindowID }
         Task {
             await reload()
-            if let window = order.lazy.compactMap({ id in self.windows.first { $0.windowID == id } }).first { present(window) } else { NSSound.beep() }
+            let slides = windows.first { isSlideShow($0) && $0.owningApplication?.processID == app }
+            if let window = slides ?? order.lazy.compactMap({ id in self.windows.first { $0.windowID == id } }).first {
+                present(window)
+            } else {
+                NSSound.beep()
+            }
         }
     }
 

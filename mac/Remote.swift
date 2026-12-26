@@ -5,6 +5,7 @@ import AppKit
 final class Remote: NSPanel {
     let picture = NSView()
     private let row: NSStackView
+    private var placed = false
 
     init(buttons: [NSButton]) {
         for button in buttons { button.controlSize = .small }
@@ -38,11 +39,13 @@ final class Remote: NSPanel {
         ])
     }
 
-    /// Bottom right of the laptop's screen, unless it is already there or was moved.
+    /// Bottom right of the laptop's screen, unless it was moved.
     func appear() {
         guard !isVisible else { return }
         let own = NSScreen.screens.first { !NSScreen.external.contains($0) }
-        if let area = own?.visibleFrame, !area.contains(frame) || frame.origin == .zero {
+        if let area = own?.visibleFrame, !placed || !area.intersects(frame) {
+            layoutIfNeeded()
+            placed = true
             setFrameOrigin(.init(x: area.maxX - frame.width - 16, y: area.minY + 16))
         }
         orderFrontRegardless()

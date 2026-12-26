@@ -113,6 +113,16 @@ func missionControl(_ open: Bool) async {
     press(35) // Control-Option-P: show the front window
     await wait(2.5)
     await sees("shortcut-shows-the-front-window", "bbbbk", at: whole)
+    second.title = "Presenter View"
+    window.title = "Slide Show"
+    press(35)
+    await wait(2.5)
+    await sees("shortcut-never-shows-the-presenter-view", "rbrbk", at: whole)
+    second.title = "Second window"
+    window.title = "Test window"
+    press(35)
+    await wait(2.5)
+    await sees("shortcut-shows-the-front-window-again", "bbbbk", at: whole)
     second.close()
     second = nil
     await wait(4.5)
