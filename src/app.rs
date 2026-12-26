@@ -4,6 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::io::Write as _;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gst::prelude::DeviceExt as _;
@@ -178,6 +179,10 @@ pub struct Control {
     chosen: RefCell<Option<Source>>,
     mirror: RefCell<Option<Mirror>>,
     recorder: RefCell<Option<Rc<Recorder>>>,
+    /// When Present now or Stop was last clicked.
+    switched: Cell<Option<Instant>>,
+    /// The projector went away while it was in use, so the next one takes over.
+    dropped: Cell<bool>,
     /// The window waits for the recording to be finished.
     closing: Cell<bool>,
     cards: RefCell<Vec<Card>>,
@@ -230,6 +235,8 @@ impl Control {
             chosen: RefCell::default(),
             mirror: RefCell::default(),
             recorder: RefCell::default(),
+            switched: Cell::default(),
+            dropped: Cell::default(),
             closing: Cell::default(),
             cards: RefCell::default(),
             microphones: RefCell::default(),
@@ -398,18 +405,32 @@ impl Control {
         self.stop.connect_clicked(glib::clone!(
             #[weak(rename_to = control)]
             self,
-            move |_| control.stop_sharing()
+            move |_| {
+                if !control.is_double_click() {
+                    control.stop_sharing();
+                }
+            }
         ));
         self.banner.append(&light);
         self.banner.append(&text);
         self.present.connect_clicked(glib::clone!(
             #[weak(rename_to = control)]
             self,
-            move |_| control.present_chosen()
+            move |_| {
+                if !control.is_double_click() {
+                    control.present_chosen();
+                }
+            }
         ));
         self.banner.append(&self.present);
         self.banner.append(&self.stop);
         &self.banner
+    }
+
+    /// Present now and Stop take each other's place, so the second half of a double click would undo the first.
+    fn is_double_click(&self) -> bool {
+        let last = self.switched.replace(Some(Instant::now()));
+        last.is_some_and(|last| last.elapsed() < Duration::from_millis(500))
     }
 
     /// The left column: what the audience sees and everything that changes it.
@@ -431,6 +452,7 @@ impl Control {
             #[weak(rename_to = control)]
             self,
             move |_| {
+                control.dropped.set(false);
                 control.place_mirror();
                 control.refresh_state();
             }
@@ -506,7 +528,11 @@ impl Control {
     fn add_shortcuts(self: &Rc<Self>, window: &gtk::Window) {
         let keys = gtk::ShortcutController::new();
         keys.set_scope(gtk::ShortcutScope::Global);
-        let black = unless_typing(|control| control.blank.set_active(!control.blank.is_active()));
+        let black = unless_typing(|control| {
+            if control.blank.is_sensitive() {
+                control.blank.set_active(!control.blank.is_active());
+            }
+        });
         keys.add_shortcut(self.shortcut("b", black));
         let freeze = unless_typing(|control| {
             control.freeze.activate();
@@ -529,7 +555,9 @@ impl Control {
             glib::Propagation::Proceed,
             move |_, _| {
                 let focus = gtk::prelude::GtkWindowExt::focus(&control.window);
-                let elsewhere = focus.is_some_and(|widget| !widget.is::<gtk::FlowBoxChild>());
+                let card = control.chosen_card();
+                // On another card, Return chooses that one first.
+                let elsewhere = focus.is_some_and(|widget| card.is_none_or(|card| widget != card));
                 if elsewhere || !control.present.is_sensitive() || !control.present.is_visible() {
                     return glib::Propagation::Proceed;
                 }
@@ -621,7 +649,14 @@ impl Control {
             .collect();
         names.push("Try without a projector".to_owned());
         let in_a_window = screens.len();
-        let selected = default_screen(&screens, chosen.as_ref(), external).unwrap_or(in_a_window);
+        // Trying it out must not turn into the real thing just because a projector is plugged in.
+        let trying = self.mirror.borrow().is_some() && chosen.is_none() && !self.dropped.get();
+        let selected = match default_screen(&screens, chosen.as_ref(), external) {
+            Some(screen) if !trying => screen,
+            _ => in_a_window,
+        };
+        self.dropped
+            .set(selected == in_a_window && (chosen.is_some() || self.dropped.get()));
         self.screens.replace(screens);
 
         // A new list briefly selects its first entry, often the laptop itself.
@@ -727,6 +762,17 @@ impl Control {
         }
         self.chosen.replace(Some(source.clone()));
         self.refresh_state();
+        if let Some(card) = self.chosen_card() {
+            card.grab_focus(); // so that Return is Present now, not the last clicked button
+        }
+    }
+
+    fn chosen_card(&self) -> Option<gtk::FlowBoxChild> {
+        let chosen = self.chosen.borrow();
+        let cards = self.cards.borrow();
+        let mut cards = cards.iter();
+        let card = cards.find(|card| chosen.as_ref() == Some(&card.source))?;
+        Some(card.child.clone())
     }
 
     fn present_chosen(self: &Rc<Self>) {
@@ -817,6 +863,11 @@ impl Control {
                 "Nothing to show".to_owned(),
                 "It was closed or removed, so the projector is black. Click another card.",
             ),
+            _ if self.screen().is_none() && self.dropped.get() => (
+                "attention",
+                "The projector is disconnected".to_owned(),
+                "The picture returns when you connect it.",
+            ),
             _ if self.blank.is_active() => (
                 "attention",
                 "The projector is black".to_owned(),
@@ -826,6 +877,11 @@ impl Control {
                 "attention",
                 format!("Frozen: {name}"),
                 "The audience sees a still picture. Press Freeze again to go on.",
+            ),
+            _ if self.screen().is_none() => (
+                "ready",
+                format!("Trying it out: {name}"),
+                "No projector is chosen, so nobody else sees this.",
             ),
             Some(card) => ("live", format!("Sharing {name}"), card.kind.promise()),
         };

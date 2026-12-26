@@ -172,7 +172,7 @@ class Check:
         self.pick(GREEN_ROW)
         self.status("a picked window is only ready", "ready")
         self.expect("the audience does not see it yet", near(desktop.shot(1).pixel(*LEFT), wallpaper))
-        desktop.click(*PRESENT)
+        desktop.key("Return")  # works right after the dialog
         self.audience_sees("a shared window fills the projector", GREEN, YELLOW)
         self.status("the status bar turns green", "sharing")
         self.expect("it keeps its shape, with black at the sides",
@@ -212,14 +212,16 @@ class Check:
         desktop.click(*FLIP)
         self.audience_sees("Flip again swaps back", RED, BLUE)
 
-        desktop.click(*STOP)
-        self.audience_sees("Stop sharing closes the projector view", wallpaper)
+        desktop.click(*STOP, times=2)
+        desktop.wait(1)
+        self.audience_sees("Stop sharing, even with a double click, closes the projector view", wallpaper)
         self.status("and the window stays ready", "ready")
+        desktop.key("b")
         desktop.click(*CARD[0])
         desktop.wait(0.5)
         self.expect("a click on a card only chooses it", near(desktop.shot(1).pixel(*LEFT), wallpaper))
         desktop.click(*PRESENT)
-        self.audience_sees("Present now shows it", GREEN, YELLOW)
+        self.audience_sees("Present now shows it, also after B while nothing was shared", GREEN, YELLOW)
         desktop.click(*CARD[1])
         self.audience_sees("and a click switches again", RED, BLUE)
         desktop.wait(0.5)
