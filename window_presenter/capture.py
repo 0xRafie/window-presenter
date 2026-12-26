@@ -57,10 +57,13 @@ class Source(GObject.Object):
         crop = Gst.ElementFactory.make("videocrop")
         # Graphics cards send DMABuf frames, which videocrop cannot handle: copy them to
         # normal memory first. The crop is read before that copy.
+        # It must be RGBA: a frame that needs no crop goes to GTK as it is, and GTK then draws
+        # other formats with wrong colours (red and blue swapped in a fullscreen window).
         download = [
             Gst.ElementFactory.make(name)
-            for name in ("glupload", "glcolorconvert", "gldownload", "capsfilter")
+            for name in ("glupload", "glcolorconvert", "capsfilter", "gldownload", "capsfilter")
         ]
+        download[2].props.caps = Gst.Caps.from_string("video/x-raw(memory:GLMemory),format=RGBA")
         download[-1].props.caps = Gst.Caps.from_string("video/x-raw")
         queue.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, crop_to_window, crop)
         chain = [element, queue, *download, crop, convert, self.sink]

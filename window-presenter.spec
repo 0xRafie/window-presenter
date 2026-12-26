@@ -1,5 +1,5 @@
 Name:           window-presenter
-Version:        0.1.1
+Version:        0.1.2
 Release:        1%{?dist}
 Summary:        Show a single window on the projector
 License:        MIT
@@ -45,6 +45,9 @@ desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/*.desktop
 %{_datadir}/applications/*.desktop
 
 %changelog
+* Sat Dec 26 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.1.2-1
+- Fix swapped colours in fullscreen windows and wrong colours from webcams
+
 * Sat Dec 26 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.1.1-1
 - Fix window capture on real graphics cards (DMABuf frames), by anindtz
 
