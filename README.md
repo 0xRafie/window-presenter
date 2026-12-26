@@ -11,7 +11,7 @@ Written from scratch for Linux with GTK4 and PipeWire.
 ## Install (Fedora 44)
 
 ```bash
-sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.1.0/window-presenter-0.1.0-1.fc44.noarch.rpm
+sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.1.1/window-presenter-0.1.1-1.fc44.noarch.rpm
 ```
 
 Then open **Window Presenter** from the app menu. To remove it: `sudo dnf remove window-presenter`.
