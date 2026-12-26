@@ -1,5 +1,5 @@
 // Opens a red/blue test window, shows it with Window Presenter on a practice projector and checks what the audience sees.
-// Run it with dev/test.sh. It takes about a minute and opens Mission Control twice.
+// Run it with dev/test.sh. It takes about a minute, presses a few shortcuts and opens Mission Control twice.
 import AppKit
 
 let presenter = CommandLine.arguments[1], pictures = CommandLine.arguments[2]
@@ -25,6 +25,14 @@ func run(_ path: String, _ arguments: [String]) -> Process {
 }
 
 func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+func press(_ key: CGKeyCode) {
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!
+        event.flags = [.maskControl, .maskAlternate]
+        event.post(tap: .cghidEventTap)
+    }
+}
 
 func projector() -> NSScreen? { NSScreen.screens.first { $0.localizedName == "Practice projector" } }
 
@@ -85,6 +93,30 @@ func missionControl(_ open: Bool) async {
     await wait(1)
     let after = await picture("live-2")?.representation(using: .png, properties: [:])
     check("live again after Mission Control", before != nil && before != after)
+
+    let second = NSWindow(contentRect: .init(x: 300, y: 300, width: 640, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
+    second.title = "Second window"
+    second.isReleasedWhenClosed = false
+    second.backgroundColor = .init(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+    NSRunningApplication.current.activate(options: .activateAllWindows)
+    second.makeKeyAndOrderFront(nil)
+    await wait(1)
+    press(35) // Control-Option-P: show the front window
+    await wait(2.5)
+    await sees("shortcut-shows-the-front-window", "bbbbk", at: whole)
+    second.close()
+    await wait(1.5)
+    await sees("front-window-closed", "kkkkk", at: whole)
+    window.makeKeyAndOrderFront(nil)
+    await wait(1)
+    press(35)
+    await wait(2.5)
+    await sees("shortcut-shows-the-first-window-again", "rbrbk", at: whole)
+    press(11) // Control-Option-B: black
+    await wait(1)
+    await sees("shortcut-black", "kkkkk", at: whole)
+    press(11)
+    await wait(1)
 
     window.setContentSize(.init(width: 900, height: 240))
     await wait(2)

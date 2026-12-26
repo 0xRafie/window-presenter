@@ -1,13 +1,16 @@
 import AppKit
+import Carbon.HIToolbox
 import ScreenCaptureKit
 
 @MainActor
-final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
+final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
     private var windows: [SCWindow] = []
     private var pictures: [CGWindowID: CGImage] = [:]
     private var picturesTaken = Date.distantPast
     private var presenting = false
     private var shown: CGWindowID?
+    /// Windows shown before, oldest first. They stay at the front of the list so their numbers do not change.
+    private var history: [CGWindowID] = []
     private var last: CGWindowID?
     private var practice: PracticeScreen?
     private var target: CGDirectDisplayID?
@@ -28,6 +31,12 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private let status = NSTextField(wrappingLabelWithString: "")
     private let previewView = NSView()
     private var control: NSWindow!
+    private lazy var remote = Remote(buttons: [
+        NSButton(title: "Black", target: self, action: #selector(flipBlack)),
+        NSButton(title: "Freeze", target: self, action: #selector(flipFreeze)),
+        NSButton(title: "Stop", target: self, action: #selector(stop)),
+        NSButton(title: "Windows", target: self, action: #selector(openControl)),
+    ])
 
     // MARK: Start
 
@@ -37,6 +46,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.key($0) == true ? nil : $0 }
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+        Shortcuts.add(kVK_ANSI_P) { [weak self] in self?.presentFrontWindow() }
+        Shortcuts.add(kVK_ANSI_B) { [weak self] in self?.flipBlack() }
+        Shortcuts.add(kVK_ANSI_F) { [weak self] in self?.flipFreeze() }
         let arguments = CommandLine.arguments
         if arguments.contains("--practice") { usePractice() }
         screensChanged()
@@ -51,7 +63,15 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Closing the window ends the app, but never in the middle of a presentation.
+    func windowWillClose(_ notification: Notification) { if !presenting { NSApp.terminate(nil) } }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        openControl()
+        return true
+    }
 
     // MARK: The list of windows
 
@@ -66,7 +86,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             guard let app = window.owningApplication, app.processID != own, window.title?.isEmpty == false else { return false }
             return window.frame.width >= 200 && window.frame.height >= 150 && isOpen(window.windowID)
                 && NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
-        }.sorted { (name($0), $0.windowID) < (name($1), $1.windowID) }
+        }.sorted { (rank($0), name($0), $0.windowID) < (rank($1), name($1), $1.windowID) }
         guard found.map(\.windowID) != windows.map(\.windowID) || found.map(\.title) != windows.map(\.title) else { return }
         windows = found
         grid.reloadData()
@@ -98,6 +118,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     private func name(_ window: SCWindow) -> String { "\(window.owningApplication?.applicationName ?? ""): \(window.title ?? "")" }
 
+    /// Windows shown before come first, then slide shows, then the rest.
+    private func rank(_ window: SCWindow) -> Int {
+        history.firstIndex(of: window.windowID) ?? (window.title?.contains("Slide Show") == true ? history.count : history.count + 1)
+    }
+
     /// The windows that match the search field.
     private var listed: [SCWindow] {
         let text = search.stringValue
@@ -110,19 +135,19 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
         let card = collectionView.makeItem(withIdentifier: Card.id, for: path) as! Card
-        fill(card, listed[path.item])
+        fill(card, listed[path.item], key: path.item + 1)
         return card
     }
 
-    private func fill(_ card: Card, _ window: SCWindow) {
+    private func fill(_ card: Card, _ window: SCWindow, key: Int) {
         let icon = window.owningApplication.flatMap { NSRunningApplication(processIdentifier: $0.processID)?.icon }
-        card.fill(name: name(window), icon: icon, picture: pictures[window.windowID], live: window.windowID == shown)
+        card.fill(name: name(window), key: key, icon: icon, picture: pictures[window.windowID], live: window.windowID == shown)
     }
 
     private func refreshCards() {
         let listed = listed
         for path in grid.indexPathsForVisibleItems() where path.item < listed.count {
-            if let card = grid.item(at: path) as? Card { fill(card, listed[path.item]) }
+            if let card = grid.item(at: path) as? Card { fill(card, listed[path.item], key: path.item + 1) }
         }
     }
 
@@ -147,12 +172,43 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         }
         if window.windowID != shown { show(window) }
         last = window.windowID
+        if !history.contains(window.windowID) { history.append(window.windowID) }
         update()
     }
 
+    private var lastShown: SCWindow? { windows.first { $0.windowID == last } }
+
+    /// Shows the window the presenter is working in, from any app.
+    private func presentFrontWindow() {
+        guard let app = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        let front = all.filter { $0["kCGWindowOwnerPID"] as? pid_t == app }.compactMap { $0["kCGWindowNumber"] as? CGWindowID }
+        Task {
+            await reload()
+            if let window = front.lazy.compactMap({ id in self.windows.first { $0.windowID == id } }).first { present(window) } else { NSSound.beep() }
+        }
+    }
+
+    @objc private func stop() {
+        if presenting { togglePresent() }
+        if !control.isVisible { openControl() }
+    }
+
+    @objc private func flipBlack() { if presenting { blackButton.performClick(nil) } }
+    @objc private func flipFreeze() { if presenting { freezeButton.performClick(nil) } }
+
+    @objc private func openControl() {
+        control.deminiaturize(nil)
+        control.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { remote.orderOut(nil) }
+    func windowDidResignKey(_ notification: Notification) { if presenting { remote.appear() } }
+
     @objc private func togglePresent() {
         if !presenting {
-            if let window = windows.first(where: { $0.windowID == last }) { present(window) }
+            if let window = lastShown { present(window) }
             return
         }
         presenting = false
@@ -169,7 +225,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         shown = window.windowID
         capture?.stop()
         freezeButton.state = .off
-        let capture = Capture(layer: audience.picture)
+        let capture = Capture(layers: [audience.picture])
         self.capture = capture
         capture.onStop = { [weak self] in self?.lost() }
         // The pointer is already visible when the window itself is on the projector.
@@ -258,7 +314,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             if previewed == wanted { previewed = nil }
             return
         }
-        let capture = Capture(layer: previewView.layer!)
+        let capture = Capture(layers: [previewView.layer!, remote.picture.layer!])
         capture.onStop = { [weak self] in self?.previewed = nil }
         preview = capture
         try? await capture.start(screen: display)
@@ -268,10 +324,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     private func update() {
         presentButton.state = presenting ? .on : .off
-        presentButton.isEnabled = presenting || windows.contains { $0.windowID == last }
+        presentButton.isEnabled = presenting || lastShown != nil
         blackButton.isEnabled = presenting
         freezeButton.isEnabled = presenting && shown != nil
         refreshCards()
+        if !presenting { remote.orderOut(nil) } else if !control.isKeyWindow { remote.appear() }
         if presenting, targetScreen == nil {
             status.stringValue = "The projector is disconnected. The picture returns when you connect it."
         } else if presenting, shown != nil {
@@ -330,6 +387,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         control = NSWindow(contentRect: .init(x: 0, y: 0, width: 880, height: 560), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         control.title = "Window Presenter"
         control.isReleasedWhenClosed = false
+        control.delegate = self
         control.contentMinSize = .init(width: 610, height: 420)
         let root = control.contentView!
         let bar = NSStackView(views: [screenMenu, presentButton, blackButton, freezeButton, flipButton])

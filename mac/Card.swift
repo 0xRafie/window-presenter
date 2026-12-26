@@ -7,6 +7,7 @@ final class Card: NSCollectionViewItem {
     private let picture = NSView()
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
+    private let number = NSTextField(labelWithString: "")
 
     override func loadView() {
         view = NSView()
@@ -18,7 +19,9 @@ final class Card: NSCollectionViewItem {
         picture.layer!.contentsGravity = .resizeAspect
         picture.layer!.masksToBounds = true
         label.lineBreakMode = .byTruncatingTail
-        for part in [picture, icon, label] {
+        number.textColor = .secondaryLabelColor
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for part in [picture, icon, label, number] {
             part.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(part)
         }
@@ -32,13 +35,16 @@ final class Card: NSCollectionViewItem {
             icon.widthAnchor.constraint(equalToConstant: 18),
             icon.heightAnchor.constraint(equalToConstant: 18),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: picture.trailingAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: number.leadingAnchor, constant: -6),
+            number.trailingAnchor.constraint(equalTo: picture.trailingAnchor),
+            number.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
             label.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
         ])
     }
 
-    func fill(name: String, icon image: NSImage?, picture preview: CGImage?, live: Bool) {
+    func fill(name: String, key: Int, icon image: NSImage?, picture preview: CGImage?, live: Bool) {
         label.stringValue = name
+        number.stringValue = key <= 9 ? "\(key)" : ""
         view.toolTip = name
         icon.image = image
         picture.layer!.contents = preview

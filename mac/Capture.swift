@@ -1,16 +1,16 @@
 import AppKit
 import ScreenCaptureKit
 
-/// Streams one window or one screen into a layer.
+/// Streams one window or one screen into one or more layers.
 @MainActor
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
-    let layer: CALayer
+    private let layers: [CALayer]
     var frozen = false
     var onStop: (() -> Void)?
     private var stream: SCStream?
     private var size = CGSize.zero
 
-    init(layer: CALayer) { self.layer = layer }
+    init(layers: [CALayer]) { self.layers = layers }
 
     func start(window: SCWindow, cursor: Bool) async throws {
         try await start(SCContentFilter(desktopIndependentWindow: window), framesPerSecond: 60, cursor: cursor)
@@ -68,7 +68,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         else { return }
         let real = CGSize(width: content.width / zoom, height: content.height / zoom)
         // Mission Control and minimizing hand over the window shrunken and shifted. Keep the last whole picture meanwhile.
-        if let drawn = rect(info[.screenRect]), !near(drawn.size, real), layer.contents != nil { return }
+        if let drawn = rect(info[.screenRect]), !near(drawn.size, real), layers[0].contents != nil { return }
         if !near(real, size) {
             size = real
             fit()
@@ -76,7 +76,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.contents = surface
+        for layer in layers { layer.contents = surface }
         CATransaction.commit()
     }
 
