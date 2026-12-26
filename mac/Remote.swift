@@ -14,6 +14,7 @@ final class Remote: NSPanel {
     private let onClose: () -> Void
     private let row: NSStackView
     private var placed = false
+    private static let place = "small panel"
 
     init(buttons: [NSButton], onClose: @escaping () -> Void) {
         self.onClose = onClose
@@ -27,6 +28,7 @@ final class Remote: NSPanel {
         isMovableByWindowBackground = true
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
+        canHide = false
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         picture.wantsLayer = true
@@ -53,20 +55,20 @@ final class Remote: NSPanel {
             row.centerXAnchor.constraint(equalTo: contentView!.centerXAnchor),
             row.bottomAnchor.constraint(equalTo: contentView!.bottomAnchor, constant: -9),
         ])
-        placed = setFrameUsingName("panel")
-        setFrameAutosaveName("panel")
     }
 
     @objc private func hidePanel() { onClose() }
 
-    /// Where it was left, or bottom right of the laptop's screen the first time.
-    func appear() {
+    /// Where it was left, or bottom right of the laptop's screen the first time. Never on the projector.
+    func appear(avoiding projector: CGDirectDisplayID?) {
         guard !isVisible else { return }
-        if let area = NSScreen.own?.visibleFrame, !placed || !area.intersects(frame) {
-            layoutIfNeeded()
+        layoutIfNeeded()
+        if !placed { placed = setFrameUsingName(Self.place) }
+        if let area = NSScreen.own?.visibleFrame, !placed || !NSScreen.screens.contains(where: { $0.displayID != projector && $0.visibleFrame.intersects(frame) }) {
             placed = true
             setFrameOrigin(.init(x: area.maxX - frame.width - 16, y: area.minY + 16))
         }
+        setFrameAutosaveName(Self.place) // only now, or macOS would remember the corner where the panel was made
         orderFrontRegardless()
     }
 }

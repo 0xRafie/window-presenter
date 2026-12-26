@@ -43,6 +43,7 @@ final class AudienceWindow: NSWindow {
     init() {
         super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         title = "Audience"
+        canHide = false // Command-H must not uncover the projector
         backgroundColor = .black
         isReleasedWhenClosed = false
         ignoresMouseEvents = true

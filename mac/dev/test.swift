@@ -94,12 +94,16 @@ func missionControl(_ open: Bool) async {
     let app = run(presenter, ["--practice", "--show", "Test window"])
     await wait(5)
     await sees("shown", "rbrbk", at: whole)
-    NSRunningApplication(processIdentifier: app.processIdentifier)?.activate()
+    let front = "tell application \"System Events\" to set frontmost of (first process whose unix id is \(app.processIdentifier)) to true"
+    run("/usr/bin/osascript", ["-e", front]).waitUntilExit()
     await wait(1)
     press(53, []) // Esc: stop
     await wait(1)
     let stopped = await picture("stopped").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
-    check("Esc stops sharing", stopped != nil && stopped != "rbrbk", stopped ?? "no picture")
+    let covered = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]).contains {
+        $0["kCGWindowOwnerPID"] as? pid_t == app.processIdentifier && $0["kCGWindowLayer"] as? Int == Int(CGWindowLevelForKey(.screenSaverWindow))
+    }
+    check("Esc stops sharing", !covered && stopped != nil && stopped != "rbrbk", stopped ?? "no picture")
     press(18, []) // 1: choose the first window, which is the one shown before
     await wait(1.5)
     let chosen = await picture("chosen").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
@@ -107,6 +111,27 @@ func missionControl(_ open: Bool) async {
     press(36, []) // Return: Present now
     await wait(2.5)
     await sees("present-now-shows-it", "rbrbk", at: whole)
+
+    press(53, []) // stop again, now pick the test window by pointing at it
+    window.orderFrontRegardless() // another app may cover it
+    await wait(1)
+    let point = "tell application \"System Events\" to tell (first process whose unix id is \(app.processIdentifier)) to click button \"Pick on screen…\" of window \"Window Presenter\""
+    let middle = CGPoint(x: window.frame.midX, y: NSScreen.screens[0].frame.maxY - window.frame.midY)
+    func mouse(_ type: CGEventType) { CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: middle, mouseButton: .left)!.post(tap: .cghidEventTap) }
+    run("/usr/bin/osascript", ["-e", point]).waitUntilExit()
+    await wait(1.5)
+    mouse(.mouseMoved)
+    await wait(1)
+    let pointing = await picture("pointing").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
+    check("pointing at a window does not show it yet", pointing == stopped, pointing ?? "no picture")
+    press(53, [])
+    await wait(1)
+    run("/usr/bin/osascript", ["-e", point]).waitUntilExit() // works only when Esc brought the app's window back
+    await wait(1.5)
+    mouse(.leftMouseDown)
+    mouse(.leftMouseUp)
+    await wait(2.5)
+    await sees("a-click-on-the-window-shows-it", "rbrbk", at: whole)
     await missionControl(true)
     await sees("mission-control", "rbrbk", at: whole)
     await missionControl(false)
@@ -130,11 +155,14 @@ func missionControl(_ open: Bool) async {
     window.title = "Slide Show"
     await wait(4.5)
     await sees("a-slide-show-appears-by-itself", "rbrbk", at: whole)
+    window.title = "Test window"
+    await wait(2.5)
+    click(second)
+    await wait(1)
     press(35)
     await wait(2.5)
     await sees("shortcut-never-shows-the-presenter-view", "rbrbk", at: whole)
     second.title = "Second window"
-    window.title = "Test window"
     press(35)
     await wait(2.5)
     await sees("shortcut-shows-the-front-window-again", "bbbbk", at: whole)

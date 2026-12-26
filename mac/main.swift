@@ -32,6 +32,8 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     /// Windows shown before, oldest first. They stay at the front of the list so their numbers do not change.
     private var history: [CGWindowID] = []
     private var practice: PracticeScreen?
+    /// The presenter asked for the practice projector, so a real one does not replace it.
+    private var practiceChosen = false
     private var target: CGDirectDisplayID?
     private var previewed: CGDirectDisplayID?
     private var awake: NSObjectProtocol?
@@ -39,8 +41,6 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private let audience = AudienceWindow()
     private let outline = Outline()
     private lazy var picker = Picker { [weak self] in self?.picked($0) }
-    /// Presenter Views, which hold the speaker notes. The audience must never see them.
-    private var secret: [CGWindowID] = []
     private var capture: Capture?
     private var preview: Capture?
 
@@ -78,12 +78,15 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.key($0) == true ? nil : $0 }
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
         Shortcuts.add(kVK_ANSI_P) { [weak self] in self?.presentFrontWindow() }
-        Shortcuts.add(kVK_ANSI_S) { [weak self] in NSScreen.own.map { self?.present(.screen($0.displayID)) } }
+        Shortcuts.add(kVK_ANSI_S) { [weak self] in NSScreen.own.map { self?.presentFresh(.screen($0.displayID)) } }
         Shortcuts.add(kVK_ANSI_D) { [weak self] in self?.presentThisDesktop() }
         Shortcuts.add(kVK_ANSI_B) { [weak self] in self?.flipBlack() }
         Shortcuts.add(kVK_ANSI_F) { [weak self] in self?.flipFreeze() }
         let arguments = CommandLine.arguments
-        if arguments.contains("--practice") { usePractice() }
+        if arguments.contains("--practice") {
+            practiceChosen = true
+            usePractice()
+        }
         screensChanged()
         Task {
             await reload()
@@ -127,17 +130,20 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
         let own = ProcessInfo.processInfo.processIdentifier
-        secret = content.windows.filter { $0.title?.contains("Presenter View") == true }.map(\.windowID)
+        if case .window(let id) = shown, content.windows.contains(where: { $0.windowID == id && $0.title?.contains("Presenter View") == true }) {
+            capture?.stop()
+            lost()
+        }
         let found = content.windows.filter { window in
             guard let app = window.owningApplication, app.processID != own, let title = window.title, !title.isEmpty else { return false }
-            if secret.contains(window.windowID) { return false }
+            // PowerPoint's Presenter View holds the speaker notes, which the audience must never see.
+            if title.contains("Presenter View") { return false }
             return window.frame.width >= 200 && window.frame.height >= 150 && isOpen(window.windowID, app: app.processID)
                 && NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
         }.sorted { (rank($0), name($0), $0.windowID) < (rank($1), name($1), $1.windowID) }
         guard found.map(\.windowID) != windows.map(\.windowID) || found.map(\.title) != windows.map(\.title) else { return }
         let before = Set(windows.filter(isSlideShow).map(\.windowID))
         windows = found
-        if case .window(let id) = chosen, window(id) == nil { chosen = nil }
         grid.reloadData()
         update()
         // A slide show that starts during a presentation is what the audience came for.
@@ -194,7 +200,10 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         history.firstIndex(of: window.windowID) ?? (isSlideShow(window) ? history.count : history.count + 1)
     }
 
-    private func isSlideShow(_ window: SCWindow) -> Bool { window.title?.contains("Slide Show") == true }
+    /// Only PowerPoint's own, not a web page about slide shows. The test's window comes from a program without a bundle.
+    private func isSlideShow(_ window: SCWindow) -> Bool {
+        window.title?.contains("Slide Show") == true && ["com.microsoft.Powerpoint", ""].contains(window.owningApplication?.bundleIdentifier ?? "")
+    }
 
     /// The cards of the chosen tab that match the search field.
     private var listed: [Source] {
@@ -273,15 +282,14 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     // MARK: Picking on the screen itself
 
+    /// Uses the list as it is: a fresh one can take seconds on a busy Mac. `picked` checks the choice against a fresh one.
     @objc private func pickOnScreen() {
-        Task {
-            await reload()
-            control.orderOut(nil) // it would cover what the presenter wants to point at
-            picker.open(tabs.selectedSegment == 0 ? .window : .display, without: secret)
-        }
+        picker.open(tabs.selectedSegment == 0 ? .window : .screen, on: sources, allowed: Set(windows.map(\.windowID)))
+        // It would cover what the presenter wants to point at. Only now: an app without a window stops being the active one.
+        control.orderOut(nil)
     }
 
-    /// The Share button in the picker already was the "present now", so this shows it at once.
+    /// The click on "Share This Window" already was the "present now", so this shows it at once.
     private func picked(_ source: Source?) {
         guard let source else { return openControl() }
         Task {
@@ -341,7 +349,15 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     }
 
     private func presentThisDesktop() {
-        if let desktop = Desktop.all.first(where: { $0.id == Desktop.current }) { present(.desktop(desktop)) } else { NSSound.beep() }
+        if let desktop = Desktop.all.first(where: { $0.id == Desktop.current }) { presentFresh(.desktop(desktop)) } else { NSSound.beep() }
+    }
+
+    /// The list may be old while the app is covered. A slide show in it that has been running for a while is not a new one.
+    private func presentFresh(_ source: Source) {
+        Task {
+            await reload()
+            present(source)
+        }
     }
 
     private func display(_ id: CGDirectDisplayID?) async throws -> (SCShareableContent, SCDisplay) {
@@ -436,7 +452,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         audience.orderOut(nil)
         awake.map(ProcessInfo.processInfo.endActivity)
         awake = nil
-        update()
+        screensChanged()
     }
 
     /// Stopping from the small panel brings the window back, which also shows that it has stopped.
@@ -458,7 +474,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     func windowDidResignKey(_ notification: Notification) { showRemote() }
 
     private func showRemote() {
-        if presenting, panelBox.state == .on, !control.isKeyWindow { remote.appear() } else { remote.orderOut(nil) }
+        if presenting, panelBox.state == .on, !control.isKeyWindow { remote.appear(avoiding: target) } else { remote.orderOut(nil) }
     }
 
     @objc private func togglePanel() {
@@ -530,6 +546,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     @objc private func chooseScreen() {
         let id = CGDirectDisplayID(screenMenu.selectedTag())
+        practiceChosen = id == 0 || id == practice?.displayID
         if id == 0 { usePractice() } else {
             target = id
             if id != practice?.displayID { practice = nil }
@@ -539,8 +556,13 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     @objc private func screensChanged() {
         let screens = NSScreen.external
+        // Trying it out ends when a real projector is connected, but never in the middle of sharing.
+        if !presenting, !practiceChosen, target == practice?.displayID, screens.contains(where: { $0.displayID != target }) {
+            practice = nil
+            target = nil
+        }
         let connected = target.map { id in screens.contains { $0.displayID == id } } ?? false
-        if !connected, target == nil || target != practice?.displayID { target = screens.first?.displayID ?? target }
+        if !connected, target == nil || target != practice?.displayID { target = screens.first { $0.displayID != practice?.displayID }?.displayID ?? target }
         screenMenu.removeAllItems()
         for screen in screens where screen.displayID != practice?.displayID {
             screenMenu.addItem(withTitle: screen.localizedName)
@@ -582,7 +604,16 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     // MARK: The control window
 
+    private func isThere(_ source: Source) -> Bool {
+        switch source {
+        case .window(let id): window(id) != nil
+        case .screen(let id): sources.contains { $0.displayID == id }
+        case .desktop(let desktop): desktops.contains { $0.id == desktop.id }
+        }
+    }
+
     private func update() {
+        if let it = chosen, !isThere(it) { chosen = nil }
         blackButton.isEnabled = presenting
         freezeButton.isEnabled = presenting && capture != nil
         stopButton.isHidden = !presenting
@@ -616,6 +647,10 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         guard let shown else { return (.systemOrange, "That \(lostScreen ? "screen is gone" : "window was closed")", "The projector is black. Click another \(thing).") }
         if blackButton.state == .on { return (.systemOrange, "The projector is black", "Press Black again to go on with \(shownName).") }
         if freezeButton.state == .on { return (.systemOrange, "Frozen: \(shownName)", "The audience sees a still picture. Press Freeze again to go on.") }
+        if target == practice?.displayID {
+            let real = NSScreen.external.contains { $0.displayID != target }
+            return (.systemBlue, "Trying it out: \(shownName)", real ? "Your projector is not used. Choose it in the menu on the left." : "No projector is connected, so nobody sees this.")
+        }
         switch shown {
         case .window: return (.systemGreen, "Sharing \(shownName)", "The audience sees only this window. Click another one to switch.")
         case .desktop where away: return (.systemOrange, "\(shownName) is paused", "You are on another desktop. The audience keeps a still picture of \(shownName).")
@@ -667,8 +702,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         pickButton.bezelStyle = .rounded
         pickButton.target = self
         pickButton.action = #selector(pickOnScreen)
-        pickButton.toolTip = "Point at the window itself, like in Zoom or Teams"
-        pickButton.isHidden = !Picker.works
+        pickButton.toolTip = "Point at it on the screen itself, like in Zoom or Teams"
         tabs.selectedSegment = 0
         tabs.controlSize = .large
         tabs.target = self
@@ -732,7 +766,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             search.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
             pickButton.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
             pickButton.leadingAnchor.constraint(equalTo: tabs.trailingAnchor, constant: 12),
-            search.leadingAnchor.constraint(equalTo: Picker.works ? pickButton.trailingAnchor : tabs.trailingAnchor, constant: 12),
+            search.leadingAnchor.constraint(equalTo: pickButton.trailingAnchor, constant: 12),
             search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             title.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),

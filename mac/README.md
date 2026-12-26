@@ -14,7 +14,7 @@ mac/build.sh
 open mac/build/WindowPresenter.app
 ```
 
-macOS asks once for **Screen & System Audio Recording**. Allow it, then open the app again. After a new build it asks again.
+macOS asks once for **Screen & System Audio Recording**. Allow it, then open the app again.
 
 ## How to use
 
@@ -27,7 +27,7 @@ macOS asks once for **Screen & System Audio Recording**. Allow it, then open the
 3. Go on in your other apps. A small panel shows what the audience sees. **Stop** in that panel ends it.
 
 **Rather point at the window itself?** Click **Pick on screen…**. The window under your pointer lights up, as in Zoom and
-Teams, and its Share button shows it to the audience. This needs macOS 15.2 or later.
+Teams, and a click on **Share This Window** shows it to the audience. `Esc` cancels.
 
 **Panel in the way?** Drag it anywhere, or close it with **×**; sharing goes on. The checkbox **Small panel while
 sharing** brings it back.

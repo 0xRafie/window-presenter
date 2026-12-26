@@ -30,5 +30,8 @@ final class PillButton: NSButton {
         layer!.cornerRadius = bounds.height / 2
     }
 
+    /// Present now and Stop take each other's place, so the second half of a double click would undo the first.
+    override func mouseDown(with event: NSEvent) { if event.clickCount == 1 { super.mouseDown(with: event) } }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

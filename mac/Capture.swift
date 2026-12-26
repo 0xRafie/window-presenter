@@ -75,6 +75,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private let configuration = SCStreamConfiguration()
     private var scale: CGFloat = 1
+    /// Not whether the layers show anything: that may still be the previous window.
+    private var hasDrawn = false
 
     private func fit() {
         configuration.width = max(2, Int(size.width * scale))
@@ -102,7 +104,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         else { return }
         let real = CGSize(width: content.width / zoom, height: content.height / zoom)
         // Mission Control and minimizing hand over the window shrunken and shifted. Keep the last whole picture meanwhile.
-        if let drawn = rect(info[.screenRect]), !near(drawn.size, real), layers[0].contents != nil { return }
+        if let drawn = rect(info[.screenRect]), !near(drawn.size, real), hasDrawn { return }
         // The window changed size, or moved between a Retina screen and an ordinary one.
         if !near(real, size) || density != scale {
             size = real
@@ -121,6 +123,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let surface = buffer.imageBuffer.flatMap({ CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() }),
               let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let content = rect(info[.contentRect]), let density = info[.scaleFactor] as? CGFloat else { return }
+        hasDrawn = true
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // The picture fills only a part of the frame until the new size takes effect.
