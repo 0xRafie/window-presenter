@@ -182,14 +182,15 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     private var lastShown: SCWindow? { windows.first { $0.windowID == last } }
 
-    /// Shows the window the presenter is working in, from any app.
+    /// Shows the window the presenter is working in, from any app. From this app it is the window right behind it.
     private func presentFrontWindow() {
-        guard let app = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
-        let front = all.filter { $0["kCGWindowOwnerPID"] as? pid_t == app }.compactMap { $0["kCGWindowNumber"] as? CGWindowID }
+        let app = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        guard let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        func isFront(_ window: [String: Any]) -> Bool { window["kCGWindowOwnerPID"] as? pid_t == app }
+        let order = (all.filter(isFront) + all.filter { !isFront($0) }).compactMap { $0["kCGWindowNumber"] as? CGWindowID }
         Task {
             await reload()
-            if let window = front.lazy.compactMap({ id in self.windows.first { $0.windowID == id } }).first { present(window) } else { NSSound.beep() }
+            if let window = order.lazy.compactMap({ id in self.windows.first { $0.windowID == id } }).first { present(window) } else { NSSound.beep() }
         }
     }
 
@@ -239,12 +240,20 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         }
     }
 
-    /// The capture does not always end when the window is closed.
+    /// The capture does not always end when the window is closed. A window being minimized is also missing for a moment,
+    /// so this looks twice.
     private func checkShown() {
-        if let shown, (CGWindowListCopyWindowInfo([.optionIncludingWindow], shown) as? [Any])?.isEmpty != false {
+        guard let id = shown, !exists(id) else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard shown == id, !exists(id) else { return }
             capture?.stop()
             lost()
         }
+    }
+
+    private func exists(_ id: CGWindowID) -> Bool {
+        (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [Any])?.isEmpty == false
     }
 
     private func lost() {

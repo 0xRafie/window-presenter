@@ -107,6 +107,7 @@ func missionControl(_ open: Bool) async {
     second.isReleasedWhenClosed = false
     second.backgroundColor = .init(srgbRed: 0, green: 0, blue: 1, alpha: 1)
     second.orderFrontRegardless()
+    await wait(0.7)
     click(second)
     await wait(1)
     press(35) // Control-Option-P: show the front window
@@ -114,9 +115,10 @@ func missionControl(_ open: Bool) async {
     await sees("shortcut-shows-the-front-window", "bbbbk", at: whole)
     second.close()
     second = nil
-    await wait(3)
+    await wait(4.5)
     await sees("front-window-closed", "kkkkk", at: whole)
     window.orderFrontRegardless()
+    await wait(0.7)
     click(window)
     await wait(1)
     press(35)
@@ -149,7 +151,7 @@ func missionControl(_ open: Bool) async {
     await wait(1.5)
     window.close()
     window = nil
-    await wait(3)
+    await wait(4.5)
     await sees("closed", "kkkkk", at: whole)
     app.terminate()
     app.waitUntilExit()
