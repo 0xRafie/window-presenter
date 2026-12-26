@@ -19,7 +19,7 @@ class CropMeta(ctypes.Structure):
     ]
 
 
-def crop_to_window(pad, info):
+def crop_to_window(pad, info, crop):
     """GNOME sends a screen-sized picture with the window in a corner, and says in
     each frame how large the window really is. Set the crop to match."""
     meta = info.get_buffer().get_meta(GstVideo.video_crop_meta_api_get_type())
@@ -30,7 +30,6 @@ def crop_to_window(pad, info):
     right = frame.get_value("width") - window.x - window.width
     bottom = frame.get_value("height") - window.y - window.height
     wanted = {"left": window.x, "top": window.y, "right": right, "bottom": bottom}
-    crop = pad.get_parent_element()
     if window.width and window.height and min(wanted.values()) >= 0:
         for side, value in wanted.items():
             if crop.get_property(side) != value:
@@ -56,8 +55,15 @@ class Source(GObject.Object):
             raise RuntimeError("GStreamer plugin gtk4paintablesink is missing")
         self.sink.props.sync = False
         crop = Gst.ElementFactory.make("videocrop")
-        crop.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, crop_to_window)
-        chain = [element, queue, crop, convert, self.sink]
+        # Graphics cards send DMABuf frames, which videocrop cannot handle: copy them to
+        # normal memory first. The crop is read before that copy.
+        download = [
+            Gst.ElementFactory.make(name)
+            for name in ("glupload", "glcolorconvert", "gldownload", "capsfilter")
+        ]
+        download[-1].props.caps = Gst.Caps.from_string("video/x-raw")
+        queue.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, crop_to_window, crop)
+        chain = [element, queue, *download, crop, convert, self.sink]
         for item in chain:
             self.pipeline.add(item)
         for left, right in zip(chain, chain[1:]):
