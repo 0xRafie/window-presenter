@@ -63,7 +63,10 @@ class Source(GObject.Object):
         ]
         download[-1].props.caps = Gst.Caps.from_string("video/x-raw")
         queue.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, crop_to_window, crop)
-        chain = [element, queue, *download, crop, convert, self.sink]
+        # Drawing YUV camera pictures after that copy gives wrong colours, so always draw RGB.
+        rgb = Gst.ElementFactory.make("capsfilter")
+        rgb.props.caps = Gst.Caps.from_string("video/x-raw,format=(string){BGRx,BGRA,RGBx,RGBA}")
+        chain = [element, queue, *download, crop, convert, rgb, self.sink]
         for item in chain:
             self.pipeline.add(item)
         for left, right in zip(chain, chain[1:]):
