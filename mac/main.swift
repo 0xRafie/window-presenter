@@ -2,10 +2,13 @@ import AppKit
 import ScreenCaptureKit
 
 @MainActor
-final class Presenter: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate {
+final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate {
     private var windows: [SCWindow] = []
+    private var pictures: [CGWindowID: CGImage] = [:]
+    private var picturesTaken = Date.distantPast
     private var presenting = false
     private var shown: CGWindowID?
+    private var last: CGWindowID?
     private var practice: PracticeScreen?
     private var target: CGDirectDisplayID?
     private var previewed: CGDirectDisplayID?
@@ -15,11 +18,13 @@ final class Presenter: NSObject, NSApplicationDelegate, NSTableViewDataSource, N
     private var capture: Capture?
     private var preview: Capture?
 
-    private let table = NSTableView()
+    private let grid = NSCollectionView()
+    private let search = NSSearchField()
     private let screenMenu = NSPopUpButton()
     private let presentButton = NSButton(title: "Present", target: nil, action: nil)
-    private let blackButton = NSButton(checkboxWithTitle: "Black (B)", target: nil, action: nil)
-    private let freezeButton = NSButton(checkboxWithTitle: "Freeze (F)", target: nil, action: nil)
+    private let blackButton = NSButton(title: "Black", target: nil, action: nil)
+    private let freezeButton = NSButton(title: "Freeze", target: nil, action: nil)
+    private let flipButton = NSButton(title: "Flip", target: nil, action: nil)
     private let status = NSTextField(wrappingLabelWithString: "")
     private let previewView = NSView()
     private var control: NSWindow!
@@ -37,14 +42,12 @@ final class Presenter: NSObject, NSApplicationDelegate, NSTableViewDataSource, N
         screensChanged()
         Task {
             await reload()
+            defer { Task { await takePictures() } }
             if let i = arguments.firstIndex(of: "--show"), i + 1 < arguments.count,
-               let row = windows.firstIndex(where: { name($0).contains(arguments[i + 1]) }) {
-                table.selectRowIndexes([row], byExtendingSelection: false)
-                if !presenting { togglePresent() }
-            }
+               let window = windows.first(where: { name($0).contains(arguments[i + 1]) }) { present(window) }
         }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { if let self, self.control.occlusionState.contains(.visible) { Task { await self.reload() } } }
+            MainActor.assumeIsolated { if let self, self.control.occlusionState.contains(.visible) { Task { await self.reload(); await self.takePictures() } } }
         }
     }
 
@@ -65,59 +68,95 @@ final class Presenter: NSObject, NSApplicationDelegate, NSTableViewDataSource, N
                 && NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
         }.sorted { (name($0), $0.windowID) < (name($1), $1.windowID) }
         guard found.map(\.windowID) != windows.map(\.windowID) || found.map(\.title) != windows.map(\.title) else { return }
-        let selected = selection?.windowID
         windows = found
-        table.reloadData()
-        if let row = windows.firstIndex(where: { $0.windowID == selected }) { table.selectRowIndexes([row], byExtendingSelection: false) }
+        grid.reloadData()
         update()
+    }
+
+    /// Small pictures for the cards, taken again every few seconds.
+    private func takePictures() async {
+        guard Date().timeIntervalSince(picturesTaken) > 5 || windows.contains(where: { pictures[$0.windowID] == nil }) else { return }
+        picturesTaken = Date()
+        for window in windows {
+            let filter = SCContentFilter(desktopIndependentWindow: window), configuration = SCStreamConfiguration()
+            let zoom = min(1, 480 / max(window.frame.width, 1))
+            configuration.width = Int(window.frame.width * zoom)
+            configuration.height = Int(window.frame.height * zoom)
+            configuration.showsCursor = false
+            configuration.ignoreShadowsSingleWindow = true
+            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { continue }
+            pictures[window.windowID] = image
+            refreshCards()
+        }
+        pictures = pictures.filter { id, _ in windows.contains { $0.windowID == id } }
     }
 
     private func name(_ window: SCWindow) -> String { "\(window.owningApplication?.applicationName ?? ""): \(window.title ?? "")" }
 
-    private var selection: SCWindow? { windows.indices.contains(table.selectedRow) ? windows[table.selectedRow] : nil }
-
-    func numberOfRows(in tableView: NSTableView) -> Int { windows.count }
-
-    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        let window = windows[row]
-        let icon = NSImageView()
-        icon.image = window.owningApplication.flatMap { NSRunningApplication(processIdentifier: $0.processID)?.icon }
-        icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
-        let label = NSTextField(labelWithString: name(window))
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.toolTip = name(window)
-        return NSStackView(views: [icon, label])
+    /// The windows that match the search field.
+    private var listed: [SCWindow] {
+        let text = search.stringValue
+        return text.isEmpty ? windows : windows.filter { name($0).localizedCaseInsensitiveContains(text) }
     }
 
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        if presenting, let window = selection, window.windowID != shown { show(window) }
-        update()
+    func controlTextDidChange(_ notification: Notification) { grid.reloadData() }
+
+    func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { listed.count }
+
+    func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt path: IndexPath) -> NSCollectionViewItem {
+        let card = collectionView.makeItem(withIdentifier: Card.id, for: path) as! Card
+        fill(card, listed[path.item])
+        return card
+    }
+
+    private func fill(_ card: Card, _ window: SCWindow) {
+        let icon = window.owningApplication.flatMap { NSRunningApplication(processIdentifier: $0.processID)?.icon }
+        card.fill(name: name(window), icon: icon, picture: pictures[window.windowID], live: window.windowID == shown)
+    }
+
+    private func refreshCards() {
+        let listed = listed
+        for path in grid.indexPathsForVisibleItems() where path.item < listed.count {
+            if let card = grid.item(at: path) as? Card { fill(card, listed[path.item]) }
+        }
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) {
+        guard let path = paths.first else { return }
+        collectionView.deselectItems(at: paths)
+        present(listed[path.item])
     }
 
     // MARK: Presenting
 
-    @objc private func togglePresent() {
-        if presenting {
-            presenting = false
-            shown = nil
-            capture?.stop()
-            capture = nil
-            audience.orderOut(nil)
-            awake.map(ProcessInfo.processInfo.endActivity)
-            awake = nil
-        } else if let window = selection {
+    /// Shows a window on the projector, opening the projector view first if needed.
+    private func present(_ window: SCWindow) {
+        if !presenting {
             if target == nil { usePractice() }
             presenting = true
             awake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Presenting")
             blackButton.state = .off
-            freezeButton.state = .off
-            audience.picture.contents = nil
             audience.picture.isHidden = false
+            audience.picture.contents = nil
             place()
-            show(window)
         }
+        if window.windowID != shown { show(window) }
+        last = window.windowID
+        update()
+    }
+
+    @objc private func togglePresent() {
+        if !presenting {
+            if let window = windows.first(where: { $0.windowID == last }) { present(window) }
+            return
+        }
+        presenting = false
+        shown = nil
+        capture?.stop()
+        capture = nil
+        audience.orderOut(nil)
+        awake.map(ProcessInfo.processInfo.endActivity)
+        awake = nil
         update()
     }
 
@@ -139,17 +178,20 @@ final class Presenter: NSObject, NSApplicationDelegate, NSTableViewDataSource, N
         shown = nil
         capture = nil
         audience.picture.contents = nil
-        table.deselectAll(nil)
         update()
-        status.stringValue = "That window was closed. The projector is black: pick another window."
+        status.stringValue = "That window was closed. The projector is black: click another window."
     }
 
     @objc private func toggleBlack() { audience.picture.isHidden = blackButton.state == .on }
     @objc private func toggleFreeze() { capture?.frozen = freezeButton.state == .on }
+    @objc private func toggleFlip() { audience.flipped = flipButton.state == .on }
 
     private func key(_ event: NSEvent) -> Bool {
-        guard event.window === control, event.modifierFlags.intersection([.command, .control, .option]).isEmpty, presenting else { return false }
-        switch event.charactersIgnoringModifiers?.lowercased() {
+        guard event.window === control, event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+              !(control.firstResponder is NSText), let pressed = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        if let number = Int(pressed), number >= 1, number <= listed.count { present(listed[number - 1]); return true }
+        guard presenting else { return false }
+        switch pressed {
         case "\u{1b}": togglePresent()
         case "b": blackButton.performClick(nil)
         case "f": freezeButton.performClick(nil)
@@ -220,83 +262,101 @@ final class Presenter: NSObject, NSApplicationDelegate, NSTableViewDataSource, N
     // MARK: The control window
 
     private func update() {
-        presentButton.title = presenting ? "Stop (Esc)" : "Present"
-        presentButton.isEnabled = presenting || selection != nil
+        presentButton.state = presenting ? .on : .off
+        presentButton.isEnabled = presenting || windows.contains { $0.windowID == last }
         blackButton.isEnabled = presenting
         freezeButton.isEnabled = presenting && shown != nil
+        refreshCards()
         if presenting, targetScreen == nil {
             status.stringValue = "The projector is disconnected. The picture returns when you connect it."
         } else if presenting, shown != nil {
             status.stringValue = "The audience sees only this window. Mission Control and notifications stay on this Mac."
         } else if presenting {
-            status.stringValue = "The projector is black: pick a window."
+            status.stringValue = "The projector is black: click a window to show it."
         } else {
-            status.stringValue = target == nil ? "No projector connected. Choose the practice projector to try it out." : "Pick a window, then press Present."
+            status.stringValue = target == nil ? "No projector connected. Click a window to try it on a practice projector." : "Click a window to show it on the projector."
         }
     }
 
     private func buildControl() {
-        table.addTableColumn(NSTableColumn(identifier: .init("window")))
-        table.headerView = nil
-        table.rowHeight = 28
-        table.dataSource = self
-        table.delegate = self
-        table.setAccessibilityLabel("Windows")
-        let list = NSScrollView()
-        list.documentView = table
-        list.hasVerticalScroller = true
-        list.borderType = .bezelBorder
+        let layout = NSCollectionViewFlowLayout()
+        layout.itemSize = .init(width: 262, height: 200)
+        layout.minimumInteritemSpacing = 8
+        layout.minimumLineSpacing = 8
+        grid.collectionViewLayout = layout
+        grid.register(Card.self, forItemWithIdentifier: Card.id)
+        grid.dataSource = self
+        grid.delegate = self
+        grid.isSelectable = true
+        grid.backgroundColors = [.clear]
+        grid.setAccessibilityLabel("Windows")
+        let scroll = NSScrollView()
+        scroll.documentView = grid
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        search.placeholderString = "Search windows"
+        search.delegate = self
 
         previewView.wantsLayer = true
         previewView.layer!.backgroundColor = NSColor.black.cgColor
         previewView.layer!.contentsGravity = .resizeAspect
+        previewView.layer!.cornerRadius = 6
+        previewView.layer!.masksToBounds = true
         previewView.setAccessibilityLabel("What the audience sees")
 
-        for (button, action) in [(presentButton, #selector(togglePresent)), (blackButton, #selector(toggleBlack)), (freezeButton, #selector(toggleFreeze))] {
+        for (button, action, help) in [(presentButton, #selector(togglePresent), "Open or close the projector view (Esc closes)"),
+                                       (blackButton, #selector(toggleBlack), "Black screen for a moment (B)"),
+                                       (freezeButton, #selector(toggleFreeze), "Hold the current picture (F)"),
+                                       (flipButton, #selector(toggleFlip), "Mirror left and right")] {
+            button.setButtonType(.pushOnPushOff)
+            button.bezelStyle = .rounded
+            button.controlSize = .large
             button.target = self
             button.action = action
+            button.toolTip = help
         }
-        presentButton.keyEquivalent = "\r"
-        presentButton.controlSize = .large
+        screenMenu.controlSize = .large
         screenMenu.target = self
         screenMenu.action = #selector(chooseScreen)
         status.textColor = .secondaryLabelColor
+        let title = NSTextField(labelWithString: "What the audience sees")
+        title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
 
-        let left = NSStackView(views: [heading("Window to show"), list, heading("Projector"), screenMenu])
-        let buttons = NSStackView(views: [presentButton, blackButton, freezeButton])
-        buttons.spacing = 14
-        let right = NSStackView(views: [heading("What the audience sees"), previewView, buttons, status])
-        for column in [left, right] {
-            column.orientation = .vertical
-            column.alignment = .leading
-        }
-        right.setHuggingPriority(.defaultLow, for: .vertical)
-        let root = NSStackView(views: [left, right])
-        root.alignment = .top
-        root.spacing = 20
-        root.edgeInsets = .init(top: 16, left: 20, bottom: 20, right: 20)
-
-        control = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 440), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        control = NSWindow(contentRect: .init(x: 0, y: 0, width: 880, height: 560), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         control.title = "Window Presenter"
         control.isReleasedWhenClosed = false
-        control.contentView = root
+        control.contentMinSize = .init(width: 610, height: 420)
+        let root = control.contentView!
+        let bar = NSStackView(views: [screenMenu, presentButton, blackButton, freezeButton, flipButton])
+        for part in [search, title, previewView, status, scroll, bar] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(part)
+        }
         NSLayoutConstraint.activate([
-            list.widthAnchor.constraint(equalToConstant: 300),
-            list.heightAnchor.constraint(equalToConstant: 316),
-            screenMenu.widthAnchor.constraint(equalToConstant: 300),
-            previewView.widthAnchor.constraint(equalToConstant: 540),
-            previewView.heightAnchor.constraint(equalToConstant: 304),
-            status.widthAnchor.constraint(equalToConstant: 540),
+            search.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            search.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 8),
+            search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            title.centerYAnchor.constraint(equalTo: search.centerYAnchor),
+            previewView.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 14),
+            previewView.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            previewView.widthAnchor.constraint(equalToConstant: 272),
+            previewView.heightAnchor.constraint(equalToConstant: 153),
+            status.topAnchor.constraint(equalTo: previewView.bottomAnchor, constant: 10),
+            status.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
+            status.widthAnchor.constraint(equalTo: previewView.widthAnchor),
+            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 6),
+            scroll.leadingAnchor.constraint(equalTo: previewView.trailingAnchor, constant: 12),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -10),
+            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            screenMenu.widthAnchor.constraint(equalToConstant: 272),
         ])
+        control.initialFirstResponder = grid
         control.center()
         control.makeKeyAndOrderFront(nil)
         NSApp.activate()
-    }
-
-    private func heading(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        return label
     }
 
     private func buildMenu() {

@@ -37,6 +37,9 @@ final class PracticeScreen {
 @MainActor
 final class AudienceWindow: NSWindow {
     let picture = CALayer()
+    var flipped = false {
+        didSet { picture.setAffineTransform(.init(scaleX: flipped ? -1 : 1, y: 1)) }
+    }
 
     init() {
         super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
