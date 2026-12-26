@@ -14,7 +14,8 @@ Written from scratch for Linux with GTK4 and PipeWire.
 sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/window-presenter-0.2.0-1.fc44.$(uname -m).rpm
 ```
 
-Then open **Window Presenter** from the app menu. To remove it: `sudo dnf remove window-presenter`.
+Log out and back in once, so that GNOME finds the part that protects the projector from the overview. Then open
+**Window Presenter** from the app menu. To remove it: `sudo dnf remove window-presenter`.
 
 ## How to use
 
@@ -22,7 +23,8 @@ Then open **Window Presenter** from the app menu. To remove it: `sudo dnf remove
 2. Click **Add Window…**, pick a window, then click **Share**. It appears on the projector right away.
 3. Repeat for any other window you may want to show. After that, click a preview to switch.
 
-Other windows on the laptop may cover the one you are showing.
+Other windows on the laptop may cover the one you are showing. You can also open the overview (Super key or
+three-finger swipe) to look for something: on GNOME the projector keeps showing only your window.
 
 | Button | Key | What it does |
 |---|---|---|

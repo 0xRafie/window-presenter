@@ -70,6 +70,12 @@ class Check:
 
         self.expect(name, self.until(test), f"left and right are {seen}")
 
+    def overview(self, is_open):
+        subprocess.run(["gdbus", "call", "--session", "-d", "org.gnome.Shell", "-o", "/org/gnome/Shell",
+                        "-m", "org.freedesktop.DBus.Properties.Set", "org.gnome.Shell", "OverviewActive",
+                        f"<{str(is_open).lower()}>"], check=True, stdout=subprocess.DEVNULL)
+        self.desktop.wait(1.5)
+
     def helper(self, *command, **options):
         process = subprocess.Popen(command, **options)
         self.helpers.append(process)
@@ -157,6 +163,12 @@ class Check:
         self.audience_sees("key 1 shows the first window", GREEN, YELLOW)
         desktop.click(*CARD[1])
         self.audience_sees("a click shows the second window", RED, BLUE)
+
+        self.overview(True)
+        self.audience_sees("the overview does not disturb the projector", RED, BLUE)
+        self.expect("not even at the sides", near(desktop.shot(1).pixel(*EDGE), BLACK, 5))
+        self.overview(False)
+        self.audience_sees("closing the overview changes nothing", RED, BLUE)
 
         desktop.key("b")
         self.audience_sees("Black hides everything", BLACK)

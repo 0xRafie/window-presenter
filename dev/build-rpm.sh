@@ -6,7 +6,7 @@ version=$(sed -n 's/^Version: *//p' window-presenter.spec)
 top=$(mktemp -d); trap 'rm -rf "$top"' EXIT
 mkdir -p "$top/SOURCES" dist
 tar czf "$top/SOURCES/window-presenter-$version.tar.gz" \
-  --transform "s,^,window-presenter-$version/," Cargo.toml Cargo.lock src data LICENSE README.md
+  --transform "s,^,window-presenter-$version/," Cargo.toml Cargo.lock src data extension LICENSE README.md
 rpmbuild -bb --define "_topdir $top" window-presenter.spec
 cp "$top"/RPMS/*/*.rpm dist/
 ls -l dist

@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           window-presenter
-Version:        0.2.0~rc1
+Version:        0.2.0~rc2
 Release:        1%{?dist}
 Summary:        Show a single window on the projector
 License:        MIT
@@ -33,14 +33,19 @@ cargo build --release --locked
 %install
 install -Dm 755 target/release/window-presenter %{buildroot}%{_bindir}/window-presenter
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/*.desktop
+install -Dm 644 -t %{buildroot}%{_datadir}/gnome-shell/extensions/window-presenter@0xrafie.github.io extension/*
 
 %files
 %license LICENSE
 %doc README.md
 %{_bindir}/window-presenter
 %{_datadir}/applications/*.desktop
+%{_datadir}/gnome-shell/extensions/window-presenter@0xrafie.github.io/
 
 %changelog
+* Sun Dec 27 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.2.0~rc2-1
+- Keep the projector picture in place while the GNOME overview is open
+
 * Sat Dec 26 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.2.0~rc1-1
 - Rewrite in Rust, with the same features
 

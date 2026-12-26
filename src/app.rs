@@ -16,6 +16,8 @@ use crate::portal::WindowPicker;
 use crate::recorder::{Frame, Microphone, Recorder};
 
 const BUILT_IN: [&str; 3] = ["eDP", "LVDS", "DSI"];
+/// Keeps the projector picture in place while the GNOME overview is open. The RPM installs it, see extension/.
+const EXTENSION: &str = "window-presenter@0xrafie.github.io";
 const CSS: &str = "
 .source { padding: 8px; border-radius: 12px; border: 3px solid transparent; }
 .source.live { border-color: @accent_color; }
@@ -582,11 +584,30 @@ impl Control {
             }));
             self.place_mirror();
             window.present();
+            self.enable_extension();
         } else if !active && let Some(mirror) = self.mirror.take() {
             self.record.set_active(false);
             self.app.uninhibit(mirror.inhibitor);
             mirror.window.set_child(gtk::Widget::NONE);
             mirror.window.destroy();
+        }
+    }
+
+    /// Other desktops, and a GNOME that has not restarted since the install, answer with an error. Presenting works anyway.
+    fn enable_extension(&self) {
+        if let Some(session) = self.app.dbus_connection() {
+            session.call(
+                Some("org.gnome.Shell.Extensions"),
+                "/org/gnome/Shell/Extensions",
+                "org.gnome.Shell.Extensions",
+                "EnableExtension",
+                Some(&(EXTENSION,).to_variant()),
+                None,
+                gio::DBusCallFlags::NO_AUTO_START,
+                -1,
+                gio::Cancellable::NONE,
+                |_| (),
+            );
         }
     }
 

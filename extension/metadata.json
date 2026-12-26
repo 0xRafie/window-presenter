@@ -1,0 +1,7 @@
+{
+  "uuid": "window-presenter@0xrafie.github.io",
+  "name": "Window Presenter",
+  "description": "Keeps the projector picture of Window Presenter in place while the overview is open.",
+  "shell-version": ["48", "49", "50"],
+  "url": "https://github.com/0xRafie/window-presenter"
+}
