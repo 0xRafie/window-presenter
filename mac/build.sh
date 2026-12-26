@@ -6,6 +6,6 @@ app=build/WindowPresenter.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
-swiftc -O -target "$(uname -m)-apple-macos14.0" -import-objc-header VirtualDisplay.h ./*.swift -o "$app/Contents/MacOS/WindowPresenter"
+swiftc -O -target "$(uname -m)-apple-macos14.0" -import-objc-header PrivateAPI.h ./*.swift -o "$app/Contents/MacOS/WindowPresenter"
 codesign --force --sign - "$app"
 echo "mac/$app"

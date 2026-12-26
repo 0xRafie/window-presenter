@@ -64,7 +64,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         let own = ProcessInfo.processInfo.processIdentifier
         let found = content.windows.filter { window in
             guard let app = window.owningApplication, app.processID != own, window.title?.isEmpty == false else { return false }
-            return window.frame.width >= 200 && window.frame.height >= 150
+            return window.frame.width >= 200 && window.frame.height >= 150 && isOpen(window.windowID)
                 && NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
         }.sorted { (name($0), $0.windowID) < (name($1), $1.windowID) }
         guard found.map(\.windowID) != windows.map(\.windowID) || found.map(\.title) != windows.map(\.title) else { return }
@@ -89,6 +89,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             refreshCards()
         }
         pictures = pictures.filter { id, _ in windows.contains { $0.windowID == id } }
+    }
+
+    /// Apps keep hidden windows around. Only open ones belong to a desktop, including desktops that are not in view.
+    private func isOpen(_ id: CGWindowID) -> Bool {
+        CGSCopySpacesForWindows(CGSMainConnectionID(), 7, [id] as CFArray)?.takeRetainedValue() as? [Int] != []
     }
 
     private func name(_ window: SCWindow) -> String { "\(window.owningApplication?.applicationName ?? ""): \(window.title ?? "")" }
@@ -228,7 +233,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         }
         screenMenu.addItem(withTitle: "Practice projector (no HDMI needed)")
         screenMenu.lastItem!.tag = Int(practice?.displayID ?? 0)
-        if target == nil { screenMenu.select(nil) } else { screenMenu.selectItem(withTag: Int(target!)) }
+        screenMenu.selectItem(withTag: Int(target ?? 0))
         place()
         update()
         Task { await showPreview() }
