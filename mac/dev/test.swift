@@ -1,5 +1,5 @@
 // Opens a red/blue test window, shows it with Window Presenter on a practice projector and checks what the audience sees.
-// Run it with dev/test.sh. It takes about a minute, presses a few shortcuts and opens Mission Control twice.
+// Run it with dev/test.sh. It takes about two minutes, presses a few shortcuts, opens Mission Control and switches desktops.
 import AppKit
 
 let presenter = CommandLine.arguments[1], pictures = CommandLine.arguments[2]
@@ -34,10 +34,10 @@ func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds
     }
 }
 
-func press(_ key: CGKeyCode) {
+func press(_ key: CGKeyCode, _ flags: CGEventFlags = [.maskControl, .maskAlternate]) {
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!
-        event.flags = [.maskControl, .maskAlternate]
+        event.flags = key > 122 ? [flags, .maskSecondaryFn, .maskNumericPad] : flags // arrow keys carry two more
         event.post(tap: .cghidEventTap)
     }
 }
@@ -153,6 +153,27 @@ func missionControl(_ open: Bool) async {
     press(35)
     await wait(2.5)
     await sees("and-one-window-again", "rbrbk", at: whole)
+
+    press(2) // Control-Option-D: this desktop only
+    await wait(3)
+    let halves = [place(0.25), place(0.75)]
+    await sees("shortcut-shows-this-desktop", "rb", at: halves)
+    await missionControl(true)
+    await sees("desktop-hides-mission-control", "rb", at: halves)
+    await missionControl(false)
+    press(124, .maskControl) // the desktop to the right, if there is one
+    await wait(2.5)
+    await sees("another-desktop-stays-hidden", "rb", at: halves)
+    check("(went to another desktop: \(!window.isOnActiveSpace))", true)
+    press(123, .maskControl)
+    await wait(2.5)
+    let still = await picture("desktop-1")?.representation(using: .png, properties: [:])
+    await wait(1)
+    let moving = await picture("desktop-2")?.representation(using: .png, properties: [:])
+    check("the desktop is live again", still != nil && still != moving)
+    press(35)
+    await wait(2.5)
+    await sees("one-window-after-a-desktop", "rbrbk", at: whole)
 
     window.setContentSize(.init(width: 900, height: 240))
     await wait(2)

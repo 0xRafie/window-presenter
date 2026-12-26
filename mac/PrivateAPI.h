@@ -1,5 +1,5 @@
 // Private CoreGraphics API, as DeskPad, yabai and others declare it. There is no public API for a virtual screen,
-// nor for whether a window is minimized.
+// nor for whether a window is minimized and which desktop (Space) it is on.
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
@@ -27,3 +27,6 @@
 
 int CGSMainConnectionID(void);
 CGError CGSGetWindowTags(int connection, CGWindowID window, uint64_t *_Nonnull tags, int bits);
+CFArrayRef _Nullable CGSCopyManagedDisplaySpaces(int connection) CF_RETURNS_RETAINED;
+uint64_t CGSManagedDisplayGetCurrentSpace(int connection, CFStringRef _Nonnull display);
+CFArrayRef _Nullable CGSCopySpacesForWindows(int connection, int mask, CFArrayRef _Nonnull windows) CF_RETURNS_RETAINED;

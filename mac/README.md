@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="">
+
 # Window Presenter for Mac
 
 Shows **a single window** on a projector or HDMI screen. When you open Mission Control (four-finger swipe) to look
@@ -24,8 +26,8 @@ macOS asks once for **Screen & System Audio Recording**. Allow it, then open the
 2. Click a window in the app. It appears on the projector right away. Click another one to switch.
 3. Go on in your other apps. A small panel shows what the audience sees. **Stop** in that panel ends it.
 
-**No projector?** Do the same without HDMI: the app then uses a **practice projector**. It is only for trying things
-out. The Mac behaves as if a second screen is connected, so PowerPoint opens its Presenter View too.
+**No projector?** Do the same without HDMI: the app then uses a **practice projector** (**Try without a projector** in
+the menu). It is only for trying things out. The Mac behaves as if a second screen is connected, so PowerPoint opens its Presenter View too.
 
 **PowerPoint:** first click any window in the app, then start the slide show. The slides go to the projector by
 themselves, never the Presenter View with your notes.
@@ -38,20 +40,38 @@ themselves, never the Presenter View with your notes.
 
 | Button | Key | What it does |
 |---|---|---|
-| Window | `1`–`9` | Show that window |
-| Present | `Esc` closes | Open or close the projector view |
+| Window or screen | `1`–`9` | Show it. Click another one to switch, no need to stop first |
+| Stop sharing | `Esc` | Close the projector view |
 | Black | `B`, or `⌃⌥B` in any app | Black screen for a moment |
 | Freeze | `F`, or `⌃⌥F` in any app | Hold the current picture |
 | Flip | | Mirror left and right |
-| Show the whole Mac screen | `⌃⌥S` in any app | Show everything, also your notes, notifications and Mission Control |
+
+The bar at the top says whether you are sharing: green is live, orange needs your attention, grey is off. On your own
+screen the shared window has a green frame, which the audience does not see.
+
+### Screens and desktops
+
+The **Screens** tab is for more than one window:
+
+- **Whole screen** (`⌃⌥S`): everything on that monitor, also your notes, notifications and Mission Control. With an extra
+  monitor, each one has its own card.
+- **Desktop 1, 2, …** (`⌃⌥D` for the one you are on): only that desktop. When you go to another desktop, the audience
+  keeps a still picture of the shared one. Notifications and Mission Control stay hidden.
+
+### Without this app
+
+macOS 15.2 and later can also show one window on a TV: connect it by HDMI or AirPlay and choose
+[**Window or App**](https://support.apple.com/guide/mac-help/use-your-tv-as-a-display-mchlp1206/mac). If your projector
+offers that choice and it is enough for you, you do not need this app.
 
 ## Limits
 
 - While Mission Control is open, the audience sees a still picture. It moves again when you close it.
-- The practice projector uses a private part of macOS, so a macOS update may break it.
+- While you switch desktops, the audience sees the shared desktop slide away for about half a second.
+- The practice projector and the desktops use private parts of macOS, so a macOS update may break them.
 - No cameras and no recording yet.
 
 ## Test
 
-`mac/dev/test.sh` shows a test window on a practice projector and checks the audience's picture. It takes about a
-minute and opens Mission Control, so do not use the Mac meanwhile.
+`mac/dev/test.sh` shows a test window on a practice projector and checks the audience's picture. It takes about two
+minutes, opens Mission Control and switches desktops, so do not use the Mac meanwhile.

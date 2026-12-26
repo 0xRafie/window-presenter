@@ -20,6 +20,38 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         try await start(SCContentFilter(display: screen, excludingApplications: apps, exceptingWindows: []), framesPerSecond: framesPerSecond, cursor: true)
     }
 
+    /// Only these windows, at their places on the screen.
+    func start(screen: SCDisplay, only windows: [SCWindow]) async throws {
+        configuration.queueDepth = 7 // three frames are kept for `held`
+        remembers = true
+        try await start(SCContentFilter(display: screen, including: windows), framesPerSecond: 60, cursor: true)
+    }
+
+    func change(screen: SCDisplay, only windows: [SCWindow]) async {
+        try? await stream?.updateContentFilter(SCContentFilter(display: screen, including: windows))
+    }
+
+    /// Goes back to the picture from before the desktop started to slide away, which macOS reports about 0.6 s late.
+    var held = false {
+        didSet {
+            guard held != oldValue, let frame = held ? older ?? latest : latest else { return }
+            draw(frame)
+        }
+    }
+    private var remembers = false
+    private var latest: CMSampleBuffer?, newer: CMSampleBuffer?, older: CMSampleBuffer?
+    private var latestTime = 0.0, newerTime = 0.0
+
+    private func remember(_ buffer: CMSampleBuffer) {
+        let now = CACurrentMediaTime()
+        if now - latestTime >= 1 {
+            (older, newer, newerTime) = (latest, latest, now)
+        } else if now - newerTime >= 1 {
+            (older, newer, newerTime) = (newer, latest, now)
+        }
+        (latest, latestTime) = (buffer, now)
+    }
+
     func stop() {
         onStop = nil
         let old = stream
@@ -63,7 +95,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func show(_ buffer: CMSampleBuffer, from stream: SCStream) {
         guard stream === self.stream, !frozen,
-              let surface = buffer.imageBuffer.flatMap({ CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() }),
+              buffer.imageBuffer != nil,
               let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let content = rect(info[.contentRect]), let zoom = info[.contentScale] as? CGFloat, zoom > 0,
               let density = info[.scaleFactor] as? CGFloat
@@ -78,6 +110,17 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             fit()
             stream.updateConfiguration(configuration) { _ in }
         }
+        if remembers {
+            remember(buffer)
+            if held { return }
+        }
+        draw(buffer)
+    }
+
+    private func draw(_ buffer: CMSampleBuffer) {
+        guard let surface = buffer.imageBuffer.flatMap({ CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() }),
+              let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+              let content = rect(info[.contentRect]), let density = info[.scaleFactor] as? CGFloat else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // The picture fills only a part of the frame until the new size takes effect.

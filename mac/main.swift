@@ -2,43 +2,63 @@ import AppKit
 import Carbon.HIToolbox
 import ScreenCaptureKit
 
+/// Something that can be put on the projector.
+enum Source: Equatable {
+    case window(CGWindowID)
+    case desktop(Desktop)
+    /// A screen of this Mac with everything on it, whatever desktop is open.
+    case screen(CGDirectDisplayID)
+}
+
 @MainActor
 final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSource, NSCollectionViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
     private var windows: [SCWindow] = []
     private var pictures: [CGWindowID: CGImage] = [:]
     private var picturesTaken = Date.distantPast
     private var presenting = false
-    private var shown: CGWindowID?
+    private var shown: Source?
     private var shownApp: pid_t?
-    private var wholeScreen = false
+    private var shownName = ""
+    /// The windows of the shared desktop that are captured now.
+    private var captured: Set<CGWindowID> = []
+    private var away = false
+    private var lostScreen = false
+    private var desktops: [Desktop] = []
+    private var desktopPictures: [UInt64: CGImage] = [:]
+    private var screenPictures: [CGDirectDisplayID: CGImage] = [:]
+    private var watch: Timer?
     /// Windows shown before, oldest first. They stay at the front of the list so their numbers do not change.
     private var history: [CGWindowID] = []
-    private var last: CGWindowID?
     private var practice: PracticeScreen?
     private var target: CGDirectDisplayID?
     private var previewed: CGDirectDisplayID?
     private var awake: NSObjectProtocol?
 
     private let audience = AudienceWindow()
+    private let outline = Outline()
     private var capture: Capture?
     private var preview: Capture?
 
     private let grid = NSCollectionView()
     private let search = NSSearchField()
     private let screenMenu = NSPopUpButton()
-    private let presentButton = NSButton(title: "Present", target: nil, action: nil)
+    private let tabs = NSSegmentedControl(labels: ["Windows", "Screens"], trackingMode: .selectOne, target: nil, action: nil)
+    private lazy var stopButton = StopButton("Stop sharing", size: 13, target: self, action: #selector(stop))
     private let blackButton = NSButton(title: "Black", target: nil, action: nil)
     private let freezeButton = NSButton(title: "Freeze", target: nil, action: nil)
     private let flipButton = NSButton(title: "Flip", target: nil, action: nil)
-    private let screenButton = NSButton(title: "Show the whole Mac screen", target: nil, action: nil)
-    private let status = NSTextField(wrappingLabelWithString: "")
+    private let banner = NSView()
+    private let light = NSView()
+    private let headline = NSTextField(labelWithString: "")
+    private let status = NSTextField(labelWithString: "")
+    private let idle = NSTextField(labelWithString: "Not sharing")
     private let previewView = NSView()
     private var control: NSWindow!
     private lazy var remote = Remote(buttons: [
         NSButton(title: "Black", target: self, action: #selector(flipBlack)),
         NSButton(title: "Freeze", target: self, action: #selector(flipFreeze)),
-        NSButton(title: "Stop", target: self, action: #selector(stop)),
-        NSButton(title: "Windows", target: self, action: #selector(openControl)),
+        StopButton("Stop", size: 11, target: self, action: #selector(stopFromPanel)),
+        NSButton(title: "Change", target: self, action: #selector(openControl)),
     ])
 
     // MARK: Start
@@ -50,7 +70,8 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] in self?.key($0) == true ? nil : $0 }
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
         Shortcuts.add(kVK_ANSI_P) { [weak self] in self?.presentFrontWindow() }
-        Shortcuts.add(kVK_ANSI_S) { [weak self] in self?.presentWholeScreen() }
+        Shortcuts.add(kVK_ANSI_S) { [weak self] in NSScreen.own.map { self?.present(.screen($0.displayID)) } }
+        Shortcuts.add(kVK_ANSI_D) { [weak self] in self?.presentThisDesktop() }
         Shortcuts.add(kVK_ANSI_B) { [weak self] in self?.flipBlack() }
         Shortcuts.add(kVK_ANSI_F) { [weak self] in self?.flipFreeze() }
         let arguments = CommandLine.arguments
@@ -60,7 +81,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             await reload()
             defer { Task { await takePictures() } }
             if let i = arguments.firstIndex(of: "--show"), i + 1 < arguments.count,
-               let window = windows.first(where: { name($0).contains(arguments[i + 1]) }) { present(window) }
+               let window = windows.first(where: { name($0).contains(arguments[i + 1]) }) { present(.window(window.windowID)) }
         }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -90,9 +111,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     // MARK: The list of windows
 
     private func reload() async {
-        guard CGPreflightScreenCaptureAccess() else {
-            status.stringValue = "Allow Window Presenter in System Settings → Privacy & Security → Screen & System Audio Recording, then open it again."
-            return
+        guard CGPreflightScreenCaptureAccess() else { return }
+        let open = Desktop.all
+        if open != desktops {
+            desktops = open
+            grid.reloadData()
         }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
         let own = ProcessInfo.processInfo.processIdentifier
@@ -109,7 +132,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         grid.reloadData()
         update()
         // A slide show that starts during a presentation is what the audience came for.
-        if presenting, let slides = windows.first(where: { isSlideShow($0) && !before.contains($0.windowID) }) { present(slides) }
+        if presenting, let slides = windows.first(where: { isSlideShow($0) && !before.contains($0.windowID) }) { present(.window(slides.windowID)) }
     }
 
     /// Small pictures for the cards, taken again every few seconds.
@@ -117,17 +140,32 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         guard Date().timeIntervalSince(picturesTaken) > 5 || windows.contains(where: { pictures[$0.windowID] == nil }) else { return }
         picturesTaken = Date()
         for window in windows {
-            let filter = SCContentFilter(desktopIndependentWindow: window), configuration = SCStreamConfiguration()
-            let zoom = min(1, 480 / max(window.frame.width, 1))
-            configuration.width = Int(window.frame.width * zoom)
-            configuration.height = Int(window.frame.height * zoom)
-            configuration.showsCursor = false
-            configuration.ignoreShadowsSingleWindow = true
-            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) else { continue }
+            guard let image = await picture(of: window, width: 480) else { continue }
             pictures[window.windowID] = image
             refreshCards()
         }
         pictures = pictures.filter { id, _ in windows.contains { $0.windowID == id } }
+        if let content = try? await SCShareableContent.current {
+            for screen in content.displays where sources.contains(where: { $0.displayID == screen.displayID }) {
+                let configuration = SCStreamConfiguration()
+                configuration.width = 480
+                configuration.height = 480 * screen.height / max(screen.width, 1)
+                let filter = SCContentFilter(display: screen, excludingApplications: ownApp(content), exceptingWindows: [])
+                screenPictures[screen.displayID] = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            }
+        }
+        for desktop in desktops { desktopPictures[desktop.id] = desktop.draw(windows, pictures: pictures, width: 480) }
+        refreshCards()
+    }
+
+    private func picture(of window: SCWindow, width: CGFloat) async -> CGImage? {
+        let filter = SCContentFilter(desktopIndependentWindow: window), configuration = SCStreamConfiguration()
+        let zoom = min(CGFloat(filter.pointPixelScale), width / max(window.frame.width, 1))
+        configuration.width = Int(window.frame.width * zoom)
+        configuration.height = Int(window.frame.height * zoom)
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
     }
 
     /// Apps keep closed windows around. macOS still counts a window as open on any desktop, but not a minimized one
@@ -149,13 +187,34 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     private func isSlideShow(_ window: SCWindow) -> Bool { window.title?.contains("Slide Show") == true }
 
-    /// The windows that match the search field.
-    private var listed: [SCWindow] {
+    /// The cards of the chosen tab that match the search field.
+    private var listed: [Source] {
+        let all: [Source] = tabs.selectedSegment == 0 ? windows.map { .window($0.windowID) } : sources.map { .screen($0.displayID) } + desktops.map { .desktop($0) }
         let text = search.stringValue
-        return text.isEmpty ? windows : windows.filter { name($0).localizedCaseInsensitiveContains(text) }
+        return text.isEmpty ? all : all.filter { name($0).localizedCaseInsensitiveContains(text) }
     }
 
+    /// Every screen except the projector itself.
+    private var sources: [NSScreen] { NSScreen.screens.filter { $0.displayID != target && $0.displayID != practice?.displayID } }
+
+    private func name(_ source: Source) -> String {
+        switch source {
+        case .window(let id): window(id).map(name) ?? ""
+        case .desktop(let desktop): desktop.name + (desktop.id == Desktop.current ? " (you are here)" : "")
+        case .screen(let id): "Whole screen: " + (NSScreen.screens.first { $0.displayID == id }?.localizedName ?? "")
+        }
+    }
+
+    private func window(_ id: CGWindowID) -> SCWindow? { windows.first { $0.windowID == id } }
+
     func controlTextDidChange(_ notification: Notification) { grid.reloadData() }
+
+    @objc private func changeTab() {
+        search.stringValue = ""
+        search.placeholderString = tabs.selectedSegment == 0 ? "Search windows" : "Search screens"
+        grid.reloadData()
+        update()
+    }
 
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { listed.count }
 
@@ -165,9 +224,20 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         return card
     }
 
-    private func fill(_ card: Card, _ window: SCWindow, key: Int) {
-        let icon = window.owningApplication.flatMap { NSRunningApplication(processIdentifier: $0.processID)?.icon }
-        card.fill(name: name(window), key: key, icon: icon, picture: pictures[window.windowID], live: window.windowID == shown)
+    private func fill(_ card: Card, _ source: Source, key: Int) {
+        let icon: NSImage?, picture: CGImage?
+        switch source {
+        case .window(let id):
+            icon = window(id)?.owningApplication.flatMap { NSRunningApplication(processIdentifier: $0.processID)?.icon }
+            picture = pictures[id]
+        case .desktop(let desktop):
+            icon = NSImage(systemSymbolName: "menubar.dock.rectangle", accessibilityDescription: nil)
+            picture = desktopPictures[desktop.id]
+        case .screen(let id):
+            icon = NSImage(systemSymbolName: "display", accessibilityDescription: nil)
+            picture = screenPictures[id]
+        }
+        card.fill(name: name(source), key: key, icon: icon, picture: picture, live: source == shown)
     }
 
     private func refreshCards() {
@@ -194,41 +264,104 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         audience.picture.isHidden = false
         audience.picture.contents = nil
         place()
+        watch = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
     }
 
-    /// Shows a window on the projector, opening the projector view first if needed.
-    private func present(_ window: SCWindow) {
+    /// Shows something on the projector, opening the projector view first if needed.
+    private func present(_ source: Source) {
         openProjector()
-        if window.windowID != shown {
-            shown = window.windowID
+        guard source != shown else { return update() }
+        shown = source
+        shownApp = nil
+        away = false
+        switch source {
+        case .window(let id):
+            guard let window = window(id) else { return lost() }
             shownApp = window.owningApplication?.processID
-            wholeScreen = false
+            shownName = name(window)
+            if !history.contains(id) { history.append(id) }
             // The pointer is already visible when the window itself is on the projector.
             let onTarget = target.map { CGDisplayBounds($0).intersects(window.frame) } ?? false
             stream { try await $0.start(window: window, cursor: !onTarget) }
-        }
-        last = window.windowID
-        if !history.contains(window.windowID) { history.append(window.windowID) }
-        update()
-    }
-
-    /// Shows everything on the Mac's own screen, apart from this app.
-    @objc private func presentWholeScreen() {
-        openProjector()
-        if !wholeScreen, let own = NSScreen.own?.displayID {
-            shown = nil
-            wholeScreen = true
+        case .desktop(let desktop):
+            shownName = desktop.name
+            if desktop.id == Desktop.current { streamDesktop() } else { showStill(desktop) }
+        case .screen(let id):
+            shownName = NSScreen.screens.first { $0.displayID == id }?.localizedName ?? ""
             stream {
-                let content = try await SCShareableContent.current
-                guard let screen = content.displays.first(where: { $0.displayID == own }) else { throw CocoaError(.fileNoSuchFile) }
-                let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-                try await $0.start(screen: screen, without: me, framesPerSecond: 60)
+                let (content, screen) = try await self.display(id)
+                try await $0.start(screen: screen, without: self.ownApp(content), framesPerSecond: 60)
             }
         }
+        look()
         update()
     }
 
-    private var lastShown: SCWindow? { windows.first { $0.windowID == last } }
+    private func presentThisDesktop() {
+        if let desktop = Desktop.all.first(where: { $0.id == Desktop.current }) { present(.desktop(desktop)) } else { NSSound.beep() }
+    }
+
+    private func display(_ id: CGDirectDisplayID?) async throws -> (SCShareableContent, SCDisplay) {
+        let content = try await SCShareableContent.current
+        guard let screen = content.displays.first(where: { $0.displayID == id }) else { throw CocoaError(.fileNoSuchFile) }
+        return (content, screen)
+    }
+
+    private func ownApp(_ content: SCShareableContent) -> [SCRunningApplication] {
+        content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+    }
+
+    private func streamDesktop() {
+        captured = Desktop.shareable
+        let wanted = captured
+        stream {
+            let (content, screen) = try await self.display(NSScreen.own?.displayID)
+            try await $0.start(screen: screen, only: content.windows.filter { wanted.contains($0.windowID) })
+        }
+    }
+
+    /// A desktop that is not open cannot be streamed. The audience gets a picture of it until the presenter goes there.
+    private func showStill(_ desktop: Desktop) {
+        capture?.stop()
+        capture = nil
+        audience.picture.contents = nil
+        away = true
+        let here = windows.filter { desktop.has($0.windowID) }
+        Task {
+            var sharp: [CGWindowID: CGImage] = [:]
+            for window in here { sharp[window.windowID] = await picture(of: window, width: 1920) }
+            guard shown == .desktop(desktop), capture == nil else { return }
+            audience.picture.contentsRect = .init(x: 0, y: 0, width: 1, height: 1)
+            audience.picture.contents = desktop.draw(here, pictures: sharp, width: 1920)
+        }
+    }
+
+    /// Ten times a second while presenting: moves the green frame, and keeps a shared desktop to itself.
+    private func look() {
+        switch shown {
+        case .window(let id): outline.surround(id, projector: target)
+        case .screen(let id): outline.surround(screen: id)
+        case nil: outline.orderOut(nil)
+        case .desktop(let desktop):
+            let elsewhere = desktop.id != Desktop.current
+            if elsewhere { outline.orderOut(nil) } else { outline.surround(screen: NSScreen.own?.displayID) }
+            if elsewhere != away {
+                away = elsewhere
+                if capture == nil, !elsewhere { streamDesktop() }
+                update()
+            }
+            let hidden = elsewhere || Desktop.missionControlIsOpen
+            capture?.held = hidden
+            guard !hidden, let capture else { return }
+            let wanted = Desktop.shareable
+            guard wanted != captured else { return }
+            captured = wanted
+            Task {
+                guard let (content, screen) = try? await display(NSScreen.own?.displayID), captured == wanted else { return }
+                await capture.change(screen: screen, only: content.windows.filter { wanted.contains($0.windowID) })
+            }
+        }
+    }
 
     /// Shows the window the presenter is working in, from any app. From this app it is the window right behind it.
     /// An app that runs a slide show always gives the slide show.
@@ -241,7 +374,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             await reload()
             let slides = windows.first { isSlideShow($0) && $0.owningApplication?.processID == app }
             if let window = slides ?? order.lazy.compactMap({ id in self.windows.first { $0.windowID == id } }).first {
-                present(window)
+                present(.window(window.windowID))
             } else {
                 NSSound.beep()
             }
@@ -249,8 +382,23 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     }
 
     @objc private func stop() {
-        if presenting { togglePresent() }
-        if !control.isVisible { openControl() }
+        guard presenting else { return }
+        presenting = false
+        shown = nil
+        capture?.stop()
+        capture = nil
+        watch?.invalidate()
+        outline.orderOut(nil)
+        audience.orderOut(nil)
+        awake.map(ProcessInfo.processInfo.endActivity)
+        awake = nil
+        update()
+    }
+
+    /// Stopping from the small panel brings the window back, which also shows that it has stopped.
+    @objc private func stopFromPanel() {
+        stop()
+        openControl()
     }
 
     @objc private func flipBlack() { if presenting { blackButton.performClick(nil) } }
@@ -265,22 +413,6 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     func windowDidBecomeKey(_ notification: Notification) { remote.orderOut(nil) }
     func windowDidResignKey(_ notification: Notification) { if presenting { remote.appear() } }
 
-    @objc private func togglePresent() {
-        if !presenting {
-            if let window = lastShown { present(window) }
-            return
-        }
-        presenting = false
-        shown = nil
-        wholeScreen = false
-        capture?.stop()
-        capture = nil
-        audience.orderOut(nil)
-        awake.map(ProcessInfo.processInfo.endActivity)
-        awake = nil
-        update()
-    }
-
     private func stream(_ start: @escaping (Capture) async throws -> Void) {
         capture?.stop()
         freezeButton.state = .off
@@ -294,23 +426,29 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     /// The capture does not always end when the window is closed.
     private func checkShown() {
-        if let shown, !isOpen(shown, app: shownApp) {
+        if case .window(let id) = shown, !isOpen(id, app: shownApp) {
             capture?.stop()
             lost()
         }
     }
 
     private func lost() {
+        if case .window = shown { lostScreen = false } else { lostScreen = true }
         shown = nil
-        wholeScreen = false
         capture = nil
         audience.picture.contents = nil
+        outline.orderOut(nil)
         update()
-        status.stringValue = "That window was closed. The projector is black: click another window."
     }
 
-    @objc private func toggleBlack() { audience.picture.isHidden = blackButton.state == .on }
-    @objc private func toggleFreeze() { capture?.frozen = freezeButton.state == .on }
+    @objc private func toggleBlack() {
+        audience.picture.isHidden = blackButton.state == .on
+        update()
+    }
+    @objc private func toggleFreeze() {
+        capture?.frozen = freezeButton.state == .on
+        update()
+    }
     @objc private func toggleFlip() { audience.flipped = flipButton.state == .on }
 
     private func key(_ event: NSEvent) -> Bool {
@@ -319,7 +457,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         if let number = Int(pressed), number >= 1, number <= listed.count { present(listed[number - 1]); return true }
         guard presenting else { return false }
         switch pressed {
-        case "\u{1b}": togglePresent()
+        case "\u{1b}": stop()
         case "b": blackButton.performClick(nil)
         case "f": freezeButton.performClick(nil)
         default: return false
@@ -332,7 +470,6 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     private func usePractice() {
         if practice == nil { practice = PracticeScreen() }
         target = practice?.displayID
-        if practice == nil { status.stringValue = "This macOS version does not allow a practice projector." }
     }
 
     @objc private func chooseScreen() {
@@ -353,10 +490,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             screenMenu.addItem(withTitle: screen.localizedName)
             screenMenu.lastItem!.tag = Int(screen.displayID)
         }
-        screenMenu.addItem(withTitle: "Practice projector (no HDMI needed)")
+        screenMenu.addItem(withTitle: "Try without a projector")
         screenMenu.lastItem!.tag = Int(practice?.displayID ?? 0)
         screenMenu.selectItem(withTag: Int(target ?? 0))
         place()
+        grid.reloadData()
         update()
         Task { await showPreview() }
     }
@@ -389,23 +527,40 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     // MARK: The control window
 
     private func update() {
-        presentButton.state = presenting ? .on : .off
-        presentButton.isEnabled = presenting || lastShown != nil
         blackButton.isEnabled = presenting
-        freezeButton.isEnabled = presenting && (shown != nil || wholeScreen)
-        screenButton.state = wholeScreen ? .on : .off
+        freezeButton.isEnabled = presenting && capture != nil
+        stopButton.isHidden = !presenting
+        idle.isHidden = presenting
+        previewView.layer!.opacity = presenting ? 1 : 0.25
         refreshCards()
         if !presenting { remote.orderOut(nil) } else if !control.isKeyWindow { remote.appear() }
-        if presenting, targetScreen == nil {
-            status.stringValue = "The projector is disconnected. The picture returns when you connect it."
-        } else if wholeScreen {
-            status.stringValue = "Careful: the audience sees everything on this Mac, also notes, notifications and Mission Control."
-        } else if presenting, shown != nil {
-            status.stringValue = "The audience sees only this window. Mission Control and notifications stay on this Mac."
-        } else if presenting {
-            status.stringValue = "The projector is black: click a window to show it."
-        } else {
-            status.stringValue = target == nil ? "No projector connected. Click a window to try it on a practice projector." : "Click a window to show it on the projector."
+        let (colour, title, detail) = state
+        light.layer!.backgroundColor = colour.cgColor
+        banner.layer!.backgroundColor = colour.withAlphaComponent(presenting ? 0.22 : 0.12).cgColor
+        headline.stringValue = title
+        status.stringValue = detail
+        status.toolTip = detail
+    }
+
+    /// One line that always tells whether the audience sees something, and one that tells what to do or expect.
+    private var state: (NSColor, String, String) {
+        let thing = tabs.selectedSegment == 0 ? "window" : "screen"
+        if !CGPreflightScreenCaptureAccess() {
+            return (.systemOrange, "Permission needed", "Allow Window Presenter in System Settings → Privacy & Security → Screen Recording, then open it again.")
+        }
+        guard presenting else {
+            return (.systemGray, "Not sharing", target == nil ? "No projector connected. Click a \(thing) to try it anyway." : "Click a \(thing) to show it to the audience.")
+        }
+        if target == nil { return (.systemOrange, "No projector", "This macOS version cannot make a practice projector. Connect HDMI.") }
+        if targetScreen == nil { return (.systemOrange, "The projector is disconnected", "The picture returns when you connect it.") }
+        guard let shown else { return (.systemOrange, "That \(lostScreen ? "screen is gone" : "window was closed")", "The projector is black. Click another \(thing).") }
+        if blackButton.state == .on { return (.systemOrange, "The projector is black", "Press Black again to go on with \(shownName).") }
+        if freezeButton.state == .on { return (.systemOrange, "Frozen: \(shownName)", "The audience sees a still picture. Press Freeze again to go on.") }
+        switch shown {
+        case .window: return (.systemGreen, "Sharing \(shownName)", "The audience sees only this window. Click another one to switch.")
+        case .desktop where away: return (.systemOrange, "\(shownName) is paused", "You are on another desktop. The audience keeps a still picture of \(shownName).")
+        case .desktop: return (.systemGreen, "Sharing \(shownName)", "Your other desktops, Mission Control and notifications stay hidden.")
+        case .screen: return (.systemGreen, "Sharing the whole screen: \(shownName)", "Careful: the audience sees everything on it, also your notes and notifications.")
         }
     }
 
@@ -435,10 +590,8 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         previewView.layer!.masksToBounds = true
         previewView.setAccessibilityLabel("What the audience sees")
 
-        for (button, action, help) in [(presentButton, #selector(togglePresent), "Open or close the projector view (Esc closes)"),
-                                       (blackButton, #selector(toggleBlack), "Black screen for a moment (B)"),
+        for (button, action, help) in [(blackButton, #selector(toggleBlack), "Black screen for a moment (B)"),
                                        (freezeButton, #selector(toggleFreeze), "Hold the current picture (F)"),
-                                       (screenButton, #selector(presentWholeScreen), "Everything on this Mac, not just one window (Control-Option-S)"),
                                        (flipButton, #selector(toggleFlip), "Mirror left and right")] {
             button.setButtonType(.pushOnPushOff)
             button.bezelStyle = .rounded
@@ -450,7 +603,21 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         screenMenu.controlSize = .large
         screenMenu.target = self
         screenMenu.action = #selector(chooseScreen)
+        tabs.selectedSegment = 0
+        tabs.controlSize = .large
+        tabs.target = self
+        tabs.action = #selector(changeTab)
+        stopButton.toolTip = "Close the projector view (Esc)"
+        for view in [banner, light] { view.wantsLayer = true }
+        banner.layer!.cornerRadius = 10
+        light.layer!.cornerRadius = 6
+        headline.font = .boldSystemFont(ofSize: 15)
         status.textColor = .secondaryLabelColor
+        for label in [headline, status] {
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        idle.font = .boldSystemFont(ofSize: 17)
         let title = NSTextField(labelWithString: "What the audience sees")
         title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
 
@@ -460,34 +627,56 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         control.delegate = self
         control.contentMinSize = .init(width: 610, height: 420)
         let root = control.contentView!
-        let bar = NSStackView(views: [screenMenu, presentButton, blackButton, freezeButton, flipButton])
-        for part in [search, title, previewView, status, screenButton, scroll, bar] {
+        let buttons = NSStackView(views: [blackButton, freezeButton, flipButton])
+        buttons.distribution = .fillEqually
+        for part in [light, headline, status, stopButton] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            banner.addSubview(part)
+        }
+        for part in [banner, title, previewView, idle, screenMenu, buttons, tabs, search, scroll] {
             part.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(part)
         }
         NSLayoutConstraint.activate([
-            search.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            search.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 8),
+            banner.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            banner.heightAnchor.constraint(equalToConstant: 58),
+            light.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 16),
+            light.centerYAnchor.constraint(equalTo: headline.centerYAnchor),
+            light.widthAnchor.constraint(equalToConstant: 12),
+            light.heightAnchor.constraint(equalToConstant: 12),
+            headline.leadingAnchor.constraint(equalTo: light.trailingAnchor, constant: 10),
+            headline.topAnchor.constraint(equalTo: banner.topAnchor, constant: 10),
+            headline.trailingAnchor.constraint(lessThanOrEqualTo: stopButton.leadingAnchor, constant: -12),
+            status.leadingAnchor.constraint(equalTo: headline.leadingAnchor),
+            status.topAnchor.constraint(equalTo: headline.bottomAnchor, constant: 3),
+            status.trailingAnchor.constraint(lessThanOrEqualTo: stopButton.leadingAnchor, constant: -12),
+            stopButton.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -14),
+            stopButton.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            tabs.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 14),
+            tabs.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 8),
+            search.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
+            search.leadingAnchor.constraint(equalTo: tabs.trailingAnchor, constant: 12),
             search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            title.centerYAnchor.constraint(equalTo: search.centerYAnchor),
-            previewView.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 14),
+            title.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
+            previewView.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 14),
             previewView.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             previewView.widthAnchor.constraint(equalToConstant: 272),
             previewView.heightAnchor.constraint(equalToConstant: 153),
-            status.topAnchor.constraint(equalTo: previewView.bottomAnchor, constant: 10),
-            status.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
-            status.widthAnchor.constraint(equalTo: previewView.widthAnchor),
-            screenButton.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
-            screenButton.widthAnchor.constraint(equalTo: previewView.widthAnchor),
-            screenButton.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 6),
+            idle.centerXAnchor.constraint(equalTo: previewView.centerXAnchor),
+            idle.centerYAnchor.constraint(equalTo: previewView.centerYAnchor),
+            buttons.topAnchor.constraint(equalTo: previewView.bottomAnchor, constant: 12),
+            buttons.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
+            buttons.widthAnchor.constraint(equalTo: previewView.widthAnchor),
+            screenMenu.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 12),
+            screenMenu.leadingAnchor.constraint(equalTo: previewView.leadingAnchor),
+            screenMenu.widthAnchor.constraint(equalTo: previewView.widthAnchor),
+            scroll.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: previewView.trailingAnchor, constant: 12),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
-            scroll.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -10),
-            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            bar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-            screenMenu.widthAnchor.constraint(equalToConstant: 272),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
         ])
         control.initialFirstResponder = grid
         control.center()
