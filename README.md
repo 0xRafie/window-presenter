@@ -11,7 +11,7 @@ Written from scratch for Linux with GTK4 and PipeWire.
 ## Install (Fedora 44)
 
 ```bash
-sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.1.1/window-presenter-0.1.1-1.fc44.noarch.rpm
+sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/window-presenter-0.2.0-1.fc44.$(uname -m).rpm
 ```
 
 Then open **Window Presenter** from the app menu. To remove it: `sudo dnf remove window-presenter`.
@@ -46,8 +46,8 @@ USB cameras are listed on the left and can be shown too.
 
 ```bash
 docker build -t window-presenter-test -f dev/Containerfile dev
-docker run --rm -v "$PWD":/src -w /src window-presenter-test python3 -m pytest -q tests
-dev/start-gui-test.sh   # virtual GNOME with two screens, see dev/desktop.py
+docker run --rm -v "$PWD":/src -w /src window-presenter-test xvfb-run -a cargo test
+dev/start-gui-test.sh   # virtual GNOME with two screens; dev/gui-check.py then clicks through the whole app
 ```
 
 Pushing a `v*` tag makes GitHub Actions publish a release with the `.rpm`.
