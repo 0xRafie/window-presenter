@@ -1,4 +1,4 @@
-//! Asks the desktop which window to share. Wayland apps cannot list windows themselves, so
+//! Asks the desktop which window or screen to share. Wayland apps cannot list them themselves, so
 //! the desktop's own dialog always does the choosing.
 
 use std::cell::Cell;
@@ -28,21 +28,37 @@ impl Drop for OpenSession {
     }
 }
 
-/// The desktop's permission to capture one window, until it is dropped.
+/// The desktop's permission to capture one window or screen, until it is dropped.
 pub struct Share {
     _session: OpenSession,
     /// `pipewiresrc` makes its own copy when it starts.
     _remote: OwnedFd,
 }
 
-#[derive(Default)]
-pub struct WindowPicker {
+/// Shows the desktop's dialog for one kind of thing, and numbers what was chosen.
+pub struct Picker {
+    kind: SourceType,
     count: Cell<u32>,
 }
 
-impl WindowPicker {
-    /// Shows the dialog and passes the chosen window on, unless the user cancels.
-    /// Returns when the window is no longer shared.
+impl Picker {
+    pub fn windows() -> Self {
+        Self::new(SourceType::WINDOW)
+    }
+
+    pub fn screens() -> Self {
+        Self::new(SourceType::MONITOR)
+    }
+
+    fn new(kind: SourceType) -> Self {
+        Self {
+            kind,
+            count: Cell::default(),
+        }
+    }
+
+    /// Shows the dialog and passes the choice on, unless the user cancels.
+    /// Returns when it is no longer shared.
     ///
     /// One window per session: GNOME ends a whole session when any of its windows closes,
     /// so sharing several in one go would make them all disappear together.
@@ -56,7 +72,7 @@ impl WindowPicker {
         let open = OpenSession(session.clone());
         let mut closed = std::pin::pin!(session.receive_closed().await?);
         let options = SelectSourcesOptions::default()
-            .set_sources(SourceType::WINDOW) // no whole screens: the point is to keep them private
+            .set_sources(self.kind)
             .set_cursor_mode(CursorMode::EMBEDDED)
             .set_persist_mode(PersistMode::DoNot);
         portal.select_sources(&session, options).await?.response()?;
@@ -73,7 +89,7 @@ impl WindowPicker {
         let stream = streams
             .streams()
             .first()
-            .ok_or("The desktop shared no window")?;
+            .ok_or("The desktop shared nothing")?;
 
         let element = make("pipewiresrc")?;
         let remote = portal
@@ -89,11 +105,13 @@ impl WindowPicker {
             _session: open,
             _remote: remote,
         };
-        let source = Source::new(
-            &format!("Window {}", self.count.get()),
-            element,
-            Some(share),
-        )?;
+        let what = if self.kind == SourceType::MONITOR {
+            "Screen"
+        } else {
+            "Window"
+        };
+        let name = format!("{what} {}", self.count.get());
+        let source = Source::new(&name, element, Some(share))?;
         on_source(&source);
 
         let (closed, stop_waiting) = abortable(closed.next());

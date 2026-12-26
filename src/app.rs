@@ -12,7 +12,7 @@ use gtk::{gdk, gio, glib};
 use crate::Error;
 use crate::capture::{Source, list_devices};
 use crate::mirror::{MirrorView, mirror_window};
-use crate::portal::WindowPicker;
+use crate::portal::Picker;
 use crate::recorder::{Frame, Microphone, Recorder};
 
 const BUILT_IN: [&str; 3] = ["eDP", "LVDS", "DSI"];
@@ -20,9 +20,53 @@ const BUILT_IN: [&str; 3] = ["eDP", "LVDS", "DSI"];
 const EXTENSION: &str = "window-presenter@0xrafie.github.io";
 const CSS: &str = "
 .source { padding: 8px; border-radius: 12px; border: 3px solid transparent; }
-.source.live { border-color: @accent_color; }
-.source picture { background: black; border-radius: 6px; }
+.source.chosen { border-color: @accent_color; }
+.source.live { border-color: @success_color; }
+.source picture, .preview { background: black; border-radius: 6px; }
+.preview.off picture { opacity: 0; }
+.preview label { color: white; font-weight: bold; }
+.banner { padding: 10px 14px; border-radius: 12px; background: alpha(@window_fg_color, 0.08); }
+.banner .light { min-width: 12px; min-height: 12px; border-radius: 6px; background: alpha(@window_fg_color, 0.5); }
+.banner.live { background: alpha(@success_color, 0.25); }
+.banner.live .light { background: @success_color; }
+.banner.ready { background: alpha(@accent_color, 0.2); }
+.banner.ready .light { background: @accent_color; }
+.banner.attention { background: alpha(@warning_color, 0.25); }
+.banner.attention .light { background: @warning_color; }
+.present, .stop { padding: 6px 18px; border-radius: 99px; color: white; }
+.present { background: #3584e4; }
+.present:hover { background: #62a0ea; }
+.stop { background: #e01b24; }
+.stop:hover { background: #ed333b; }
 ";
+
+/// What a card stands for.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Window,
+    Screen,
+    Camera,
+}
+
+impl Kind {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Window => "focus-windows-symbolic",
+            Self::Screen => "video-display-symbolic",
+            Self::Camera => "camera-web-symbolic",
+        }
+    }
+
+    fn promise(self) -> &'static str {
+        match self {
+            Self::Window => "The audience sees only this window. Click another one to switch.",
+            Self::Screen => {
+                "Careful: the audience sees everything on it, also your notes and notifications."
+            }
+            Self::Camera => "The audience sees only this camera. Click another card to switch.",
+        }
+    }
+}
 
 fn is_external(connector: &str) -> bool {
     !BUILT_IN.iter().any(|name| connector.starts_with(name))
@@ -36,7 +80,18 @@ fn short(name: &str) -> String {
     }
 }
 
-/// Which screen the audience gets, or `None` for "In a window".
+/// A live picture that keeps this size, whatever the size of what it shows.
+fn picture(paintable: &impl IsA<gdk::Paintable>, (width, height): (i32, i32)) -> gtk::Overlay {
+    let space = gtk::Box::builder()
+        .width_request(width)
+        .height_request(height)
+        .build();
+    let overlay = gtk::Overlay::builder().child(&space).build();
+    overlay.add_overlay(&gtk::Picture::for_paintable(paintable));
+    overlay
+}
+
+/// Which screen the audience gets, or `None` for an ordinary window.
 fn default_screen<T: PartialEq>(
     screens: &[T],
     chosen: Option<&T>,
@@ -49,21 +104,18 @@ fn default_screen<T: PartialEq>(
     screens.iter().position(external)
 }
 
-/// One shared window: live preview, editable name, remove button.
+/// Something to show: live preview, editable name, its number key, remove button.
 struct Card {
     source: Source,
+    kind: Kind,
+    number: gtk::Label,
     child: gtk::FlowBoxChild,
     frame: gtk::Box,
 }
 
 impl Card {
-    fn new(source: &Source) -> Self {
-        let picture = gtk::Picture::builder()
-            .paintable(&source.paintable())
-            .width_request(240)
-            .height_request(135)
-            .can_shrink(true)
-            .build();
+    fn new(source: &Source, kind: Kind) -> Self {
+        let picture = picture(&source.paintable(), (240, 135));
         let name = gtk::EditableLabel::builder()
             .hexpand(true)
             .tooltip_text("Double-click to rename")
@@ -76,15 +128,18 @@ impl Card {
         let remove = gtk::Button::builder()
             .icon_name("user-trash-symbolic")
             .has_frame(false)
-            .tooltip_text("Stop sharing")
+            .tooltip_text("Remove")
             .build();
         remove.connect_clicked(glib::clone!(
             #[weak]
             source,
             move |_| source.stop()
         ));
-        let row = gtk::Box::default();
+        let number = gtk::Label::builder().css_classes(["dim-label"]).build();
+        let row = gtk::Box::builder().spacing(6).build();
+        row.append(&gtk::Image::from_icon_name(kind.icon()));
         row.append(&name);
+        row.append(&number);
         row.append(&remove);
         let frame = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -99,6 +154,8 @@ impl Card {
             .build();
         Self {
             source: source.clone(),
+            kind,
+            number,
             child,
             frame,
         }
@@ -114,8 +171,11 @@ struct Mirror {
 pub struct Control {
     app: adw::Application,
     pub window: adw::ApplicationWindow,
-    picker: WindowPicker,
+    windows: Picker,
+    whole_screens: Picker,
     view: MirrorView,
+    /// Picked while nothing is shared. The audience sees it after "Present now".
+    chosen: RefCell<Option<Source>>,
     mirror: RefCell<Option<Mirror>>,
     recorder: RefCell<Option<Rc<Recorder>>>,
     /// The window waits for the recording to be finished.
@@ -132,7 +192,13 @@ pub struct Control {
     mic_choice: gtk::DropDown,
     screen_choice: gtk::DropDown,
     screen_handler: OnceCell<glib::SignalHandlerId>,
-    present: gtk::ToggleButton,
+    banner: gtk::Box,
+    headline: gtk::Label,
+    detail: gtk::Label,
+    present: gtk::Button,
+    stop: gtk::Button,
+    preview: gtk::Overlay,
+    not_sharing: gtk::Label,
     blank: gtk::ToggleButton,
     freeze: gtk::ToggleButton,
     record: gtk::ToggleButton,
@@ -156,10 +222,12 @@ impl Control {
                 .application(app)
                 .title("Window Presenter")
                 .default_width(900)
-                .default_height(600)
+                .default_height(640)
                 .build(),
-            picker: WindowPicker::default(),
+            windows: Picker::windows(),
+            whole_screens: Picker::screens(),
             view: MirrorView::new(),
+            chosen: RefCell::default(),
             mirror: RefCell::default(),
             recorder: RefCell::default(),
             closing: Cell::default(),
@@ -169,6 +237,7 @@ impl Control {
             screens: RefCell::default(),
             flow: gtk::FlowBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
+                .halign(gtk::Align::Start)
                 .valign(gtk::Align::Start)
                 .min_children_per_line(2)
                 .max_children_per_line(4)
@@ -187,7 +256,37 @@ impl Control {
                 .tooltip_text("Screen the audience sees")
                 .build(),
             screen_handler: OnceCell::new(),
-            present: gtk::ToggleButton::with_label("Present"),
+            banner: gtk::Box::builder()
+                .spacing(12)
+                .css_classes(["banner"])
+                .build(),
+            headline: gtk::Label::builder()
+                .css_classes(["title-4"])
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .xalign(0.0)
+                .build(),
+            detail: gtk::Label::builder()
+                .css_classes(["dim-label"])
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .xalign(0.0)
+                .build(),
+            present: gtk::Button::builder()
+                .label("Present now")
+                .css_classes(["present"])
+                .valign(gtk::Align::Center)
+                .tooltip_text("Show it to the audience (Return)")
+                .build(),
+            stop: gtk::Button::builder()
+                .label("Stop sharing")
+                .css_classes(["stop"])
+                .valign(gtk::Align::Center)
+                .tooltip_text("Close the projector view (Esc)")
+                .build(),
+            preview: gtk::Overlay::builder()
+                .css_classes(["preview"])
+                .overflow(gtk::Overflow::Hidden)
+                .build(),
+            not_sharing: gtk::Label::new(Some("Not sharing")),
             blank: gtk::ToggleButton::builder()
                 .label("Black")
                 .tooltip_text("Hide everything (B)")
@@ -199,13 +298,11 @@ impl Control {
             record: gtk::ToggleButton::builder()
                 .icon_name("media-record-symbolic")
                 .build(),
-            level: gtk::LevelBar::builder()
-                .width_request(70)
-                .valign(gtk::Align::Center)
-                .build(),
+            level: gtk::LevelBar::new(),
         });
         control.window.set_content(Some(&control.content()));
         control.add_shortcuts(control.window.upcast_ref());
+        control.add_return_key();
         control.monitors.connect_items_changed(glib::clone!(
             #[weak]
             control,
@@ -228,28 +325,16 @@ impl Control {
     // --- layout -----------------------------------------------------------
 
     fn content(self: &Rc<Self>) -> adw::ToolbarView {
-        let add = gtk::Button::builder()
-            .label("Add Window…")
-            .css_classes(["suggested-action"])
-            .build();
-        add.connect_clicked(glib::clone!(
-            #[weak(rename_to = control)]
-            self,
-            move |_| control.choose_window()
-        ));
-        let header = adw::HeaderBar::new();
-        header.pack_start(&add);
-
         self.flow.connect_child_activated(glib::clone!(
             #[weak(rename_to = control)]
             self,
-            move |_, child| control.present_card(child.index() as usize)
+            move |_, child| control.choose_card(child.index() as usize)
         ));
         let empty = adw::StatusPage::builder()
             .icon_name("video-display-symbolic")
-            .title("Nothing shared yet")
+            .title("Nothing to show yet")
             .description(
-                "Add each window you may want to show, then click one to switch. \
+                "Add each window you may want to show, then press Present now. \
                  Everything else on this laptop stays private.",
             )
             .build();
@@ -259,60 +344,96 @@ impl Control {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         self.stack.add_named(&sources, Some("sources"));
+        self.stack.set_vexpand(true);
 
-        let body = gtk::Box::default();
-        body.append(&self.device_list());
-        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        body.append(&self.stack);
+        let add = gtk::Box::builder().spacing(8).margin_start(12).build();
+        for (label, style, kind) in [
+            ("Add window…", Some("suggested-action"), Kind::Window),
+            ("Add screen…", None, Kind::Screen),
+        ] {
+            let button = gtk::Button::with_label(label);
+            style.inspect(|style| button.add_css_class(style));
+            button.connect_clicked(glib::clone!(
+                #[weak(rename_to = control)]
+                self,
+                move |_| control.pick(kind)
+            ));
+            add.append(&button);
+        }
+        let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        right.append(&add);
+        right.append(&self.stack);
+
+        let columns = gtk::Box::builder().vexpand(true).build();
+        columns.append(&self.side());
+        columns.append(&right);
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(14)
+            .margin_start(16)
+            .margin_end(16)
+            .margin_bottom(16)
+            .build();
+        body.append(self.status_bar());
+        body.append(&columns);
         self.toasts.set_child(Some(&body));
-        self.toasts.set_vexpand(true);
 
         let view = adw::ToolbarView::builder().content(&self.toasts).build();
-        view.add_top_bar(&header);
-        view.add_bottom_bar(&self.controls());
+        view.add_top_bar(&adw::HeaderBar::new());
         view
     }
 
-    fn device_list(self: &Rc<Self>) -> gtk::Box {
-        let refresh = gtk::Button::builder()
-            .icon_name("view-refresh-symbolic")
-            .has_frame(false)
-            .tooltip_text("Look for cameras again")
+    /// Always tells whether the audience sees something, and what to do or expect.
+    fn status_bar(self: &Rc<Self>) -> &gtk::Box {
+        let light = gtk::Box::builder()
+            .css_classes(["light"])
+            .valign(gtk::Align::Center)
             .build();
-        refresh.connect_clicked(glib::clone!(
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .build();
+        text.append(&self.headline);
+        text.append(&self.detail);
+        self.stop.connect_clicked(glib::clone!(
             #[weak(rename_to = control)]
             self,
-            move |_| control.refresh_devices()
+            move |_| control.stop_sharing()
         ));
-        let title = gtk::Box::default();
-        title.append(
-            &gtk::Label::builder()
-                .label("Cameras")
+        self.banner.append(&light);
+        self.banner.append(&text);
+        self.present.connect_clicked(glib::clone!(
+            #[weak(rename_to = control)]
+            self,
+            move |_| control.present_chosen()
+        ));
+        self.banner.append(&self.present);
+        self.banner.append(&self.stop);
+        &self.banner
+    }
+
+    /// The left column: what the audience sees and everything that changes it.
+    fn side(self: &Rc<Self>) -> gtk::Box {
+        let heading = |text: &str| {
+            gtk::Label::builder()
+                .label(text)
                 .css_classes(["heading"])
                 .xalign(0.0)
                 .hexpand(true)
-                .build(),
-        );
-        title.append(&refresh);
-        let side = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .width_request(190)
-            .hexpand(false) // the title's hexpand would widen the whole panel
-            .margin_top(12)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        side.append(&title);
-        side.append(&self.devices);
-        side
-    }
+                .build()
+        };
+        let audience = gtk::WidgetPaintable::new(Some(&self.view));
+        self.preview
+            .set_child(Some(&picture(&audience, (272, 153))));
+        self.preview.add_overlay(&self.not_sharing);
 
-    fn controls(self: &Rc<Self>) -> gtk::ActionBar {
         let handler = self.screen_choice.connect_selected_notify(glib::clone!(
             #[weak(rename_to = control)]
             self,
-            move |_| control.place_mirror()
+            move |_| {
+                control.place_mirror();
+                control.refresh_state();
+            }
         ));
         self.screen_handler.set(handler).expect("set only here");
         let flip = gtk::ToggleButton::builder()
@@ -320,12 +441,16 @@ impl Control {
             .tooltip_text("Mirror left and right")
             .build();
         for (button, run) in [
-            (&self.present, Self::on_present as fn(&Rc<Self>, bool)),
-            (&self.blank, |control, active| {
-                control.view.set_blank(active)
-            }),
+            (
+                &self.blank,
+                (|control, active| {
+                    control.view.set_blank(active);
+                    control.refresh_state();
+                }) as fn(&Rc<Self>, bool),
+            ),
             (&self.freeze, |control, active| {
-                control.view.set_frozen(active)
+                control.view.set_frozen(active);
+                control.refresh_state();
             }),
             (&flip, |control, active| control.view.set_flip(active)),
             (&self.record, Self::on_record),
@@ -336,16 +461,45 @@ impl Control {
                 move |button| run(&control, button.is_active())
             ));
         }
-
-        let bar = gtk::ActionBar::new();
-        bar.pack_start(&self.screen_choice);
-        for button in [&self.present, &self.blank, &self.freeze, &flip] {
-            bar.pack_start(button);
+        let buttons = gtk::Box::builder().spacing(8).homogeneous(true).build();
+        for button in [&self.blank, &self.freeze, &flip] {
+            buttons.append(button);
         }
-        bar.pack_end(&self.record);
-        bar.pack_end(&self.mic_choice);
-        bar.pack_end(&self.level);
-        bar
+
+        let refresh = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .has_frame(false)
+            .tooltip_text("Look for cameras again")
+            .build();
+        refresh.connect_clicked(glib::clone!(
+            #[weak(rename_to = control)]
+            self,
+            move |_| control.refresh_devices()
+        ));
+        let cameras = gtk::Box::default();
+        cameras.append(&heading("Cameras"));
+        cameras.append(&refresh);
+
+        self.mic_choice.set_hexpand(true);
+        let recording = gtk::Box::builder().spacing(8).build();
+        recording.append(&self.record);
+        recording.append(&self.mic_choice);
+
+        let side = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .hexpand(false) // the headings' hexpand would widen the whole column
+            .build();
+        side.append(&heading("What the audience sees"));
+        side.append(&self.preview);
+        side.append(&buttons);
+        side.append(&self.screen_choice);
+        side.append(&cameras);
+        side.append(&self.devices);
+        side.append(&heading("Recording"));
+        side.append(&recording);
+        side.append(&self.level);
+        side
     }
 
     /// Same keys in both windows, since either one may have the focus.
@@ -359,21 +513,43 @@ impl Control {
         });
         keys.add_shortcut(self.shortcut("f", freeze));
         for number in 1..=9 {
-            let show = unless_typing(move |control| control.present_card(number - 1));
+            let show = unless_typing(move |control| control.choose_card(number - 1));
             keys.add_shortcut(self.shortcut(&number.to_string(), show));
         }
-        if window != self.window.upcast_ref::<gtk::Window>() {
-            // A quick way out if it covers the wrong screen.
-            let close = |control: &Self, _: &gtk::Widget| control.present.set_active(false);
-            keys.add_shortcut(self.shortcut("Escape", close));
-        }
+        keys.add_shortcut(self.shortcut("Escape", unless_typing(|control| control.stop_sharing())));
         window.add_controller(keys);
+    }
+
+    /// Return is Present now, also on a card, which would otherwise only choose itself again.
+    fn add_return_key(self: &Rc<Self>) {
+        let action = gtk::CallbackAction::new(glib::clone!(
+            #[weak(rename_to = control)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, _| {
+                let focus = gtk::prelude::GtkWindowExt::focus(&control.window);
+                let elsewhere = focus.is_some_and(|widget| !widget.is::<gtk::FlowBoxChild>());
+                if elsewhere || !control.present.is_sensitive() || !control.present.is_visible() {
+                    return glib::Propagation::Proceed;
+                }
+                control.present_chosen();
+                glib::Propagation::Stop
+            }
+        ));
+        let keys = gtk::ShortcutController::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Return"),
+            Some(action),
+        ));
+        self.window.add_controller(keys);
     }
 
     fn shortcut(
         self: &Rc<Self>,
         key: &str,
-        run: impl Fn(&Self, &gtk::Widget) + 'static,
+        run: impl Fn(&Rc<Self>, &gtk::Widget) + 'static,
     ) -> gtk::Shortcut {
         let action = gtk::CallbackAction::new(glib::clone!(
             #[weak(rename_to = control)]
@@ -443,7 +619,7 @@ impl Control {
                 }
             })
             .collect();
-        names.push("In a window".to_owned());
+        names.push("Try without a projector".to_owned());
         let in_a_window = screens.len();
         let selected = default_screen(&screens, chosen.as_ref(), external).unwrap_or(in_a_window);
         self.screens.replace(screens);
@@ -456,9 +632,10 @@ impl Control {
         self.screen_choice.set_selected(selected as u32);
         self.screen_choice.unblock_signal(handler);
         self.place_mirror();
+        self.refresh_state();
     }
 
-    /// The chosen screen, or `None` for "In a window".
+    /// The chosen screen, or `None` for an ordinary window.
     fn screen(&self) -> Option<gdk::Monitor> {
         self.screens
             .borrow()
@@ -468,11 +645,15 @@ impl Control {
 
     // --- sources ----------------------------------------------------------
 
-    fn choose_window(self: &Rc<Self>) {
+    fn pick(self: &Rc<Self>, kind: Kind) {
         let control = self.clone();
         glib::spawn_future_local(async move {
-            let add = |source: &Source| control.add_source(source);
-            if let Err(error) = control.picker.share(&control.window, add).await {
+            let picker = match kind {
+                Kind::Screen => &control.whole_screens,
+                _ => &control.windows,
+            };
+            let add = |source: &Source| control.add_source(source, kind);
+            if let Err(error) = picker.share(&control.window, add).await {
                 control.show_error(&error.to_string());
             }
         });
@@ -481,13 +662,13 @@ impl Control {
     fn add_camera(self: &Rc<Self>, camera: &gst::Device) {
         let element = camera.create_element(None).map_err(Error::from);
         match element.and_then(|element| Source::new(&camera.display_name(), element, None)) {
-            Ok(source) => self.add_source(&source),
+            Ok(source) => self.add_source(&source, Kind::Camera),
             Err(error) => self.show_error(&error.to_string()),
         }
     }
 
-    fn add_source(self: &Rc<Self>, source: &Source) {
-        let card = Card::new(source);
+    fn add_source(self: &Rc<Self>, source: &Source, kind: Kind) {
+        let card = Card::new(source, kind);
         self.flow.append(&card.child);
         self.cards.borrow_mut().push(card);
         source.connect_ended(glib::clone!(
@@ -495,7 +676,17 @@ impl Control {
             self,
             move |source| control.on_source_ended(source)
         ));
-        self.present_source(source);
+        source.connect_name_notify(glib::clone!(
+            #[weak(rename_to = control)]
+            self,
+            move |_| control.refresh_state()
+        ));
+        // What the audience is watching stays until the presenter clicks another card.
+        if self.view.source().is_none() {
+            self.choose(source);
+        } else {
+            self.refresh_state();
+        }
     }
 
     fn on_source_ended(&self, source: &Source) {
@@ -513,38 +704,65 @@ impl Control {
             self.freeze.set_active(false);
             self.view.show_source(None);
         }
+        self.chosen
+            .replace_with(|chosen| chosen.take().filter(|chosen| chosen != source));
         self.refresh_state();
     }
 
-    fn present_card(&self, index: usize) {
+    fn choose_card(self: &Rc<Self>, index: usize) {
         let source = self
             .cards
             .borrow()
             .get(index)
             .map(|card| card.source.clone());
         if let Some(source) = source {
+            self.choose(&source);
+        }
+    }
+
+    /// A click never starts sharing by itself. Once the audience is watching, it switches at once.
+    fn choose(self: &Rc<Self>, source: &Source) {
+        if self.mirror.borrow().is_some() {
+            return self.present_source(source);
+        }
+        self.chosen.replace(Some(source.clone()));
+        self.refresh_state();
+    }
+
+    fn present_chosen(self: &Rc<Self>) {
+        let chosen = self.chosen.borrow().clone();
+        if let Some(source) = chosen {
             self.present_source(&source);
         }
     }
 
-    fn present_source(&self, source: &Source) {
+    fn present_source(self: &Rc<Self>, source: &Source) {
         self.freeze.set_active(false);
         self.view.show_source(Some(source));
-        self.present.set_active(true);
+        self.open_mirror();
         self.refresh_state();
     }
 
     fn refresh_state(&self) {
         let shown = self.view.source();
+        let chosen = self.chosen.borrow();
+        let sharing = self.mirror.borrow().is_some();
         let cards = self.cards.borrow();
         self.stack
             .set_visible_child_name(if cards.is_empty() { "empty" } else { "sources" });
-        for card in cards.iter() {
-            if shown.as_ref() == Some(&card.source) {
-                card.frame.add_css_class("live");
+        for (index, card) in cards.iter().enumerate() {
+            card.number.set_label(&match index {
+                0..9 => (index + 1).to_string(),
+                _ => String::new(),
+            });
+            let look: &[&str] = if shown.as_ref() == Some(&card.source) {
+                &["source", "live"]
+            } else if !sharing && chosen.as_ref() == Some(&card.source) {
+                &["source", "chosen"]
             } else {
-                card.frame.remove_css_class("live");
-            }
+                &["source"]
+            };
+            card.frame.set_css_classes(look);
         }
         let live = shown.is_some();
         self.freeze.set_sensitive(live);
@@ -556,41 +774,112 @@ impl Control {
             "Share first"
         };
         self.record.set_tooltip_text(Some(hint));
+
+        self.blank.set_sensitive(sharing);
+        self.stop.set_visible(sharing);
+        self.present.set_visible(!sharing);
+        self.present.set_sensitive(chosen.is_some());
+        self.not_sharing.set_visible(!sharing);
+        let off: &[&str] = if sharing {
+            &["preview"]
+        } else {
+            &["preview", "off"]
+        };
+        self.preview.set_css_classes(off);
+        let card = cards
+            .iter()
+            .find(|card| shown.as_ref() == Some(&card.source));
+        let name = card.map(|card| card.source.name()).unwrap_or_default();
+        let (look, headline, detail) = match card {
+            _ if !sharing => match (chosen.as_ref(), self.screen().is_some()) {
+                (Some(chosen), true) => (
+                    "ready",
+                    format!("Ready: {}", chosen.name()),
+                    "The audience sees nothing yet. Press Present now.",
+                ),
+                (Some(chosen), false) => (
+                    "ready",
+                    format!("Ready: {}", chosen.name()),
+                    "Press Present now. No projector is chosen, so this is only a try.",
+                ),
+                (None, _) => (
+                    "idle",
+                    "Not sharing".to_owned(),
+                    if cards.is_empty() {
+                        "Add a window, then press Present now."
+                    } else {
+                        "Click a card, then press Present now."
+                    },
+                ),
+            },
+            None => (
+                "attention",
+                "Nothing to show".to_owned(),
+                "It was closed or removed, so the projector is black. Click another card.",
+            ),
+            _ if self.blank.is_active() => (
+                "attention",
+                "The projector is black".to_owned(),
+                "Press Black again to go on.",
+            ),
+            _ if self.freeze.is_active() => (
+                "attention",
+                format!("Frozen: {name}"),
+                "The audience sees a still picture. Press Freeze again to go on.",
+            ),
+            Some(card) => ("live", format!("Sharing {name}"), card.kind.promise()),
+        };
+        self.banner.set_css_classes(&["banner", look]);
+        self.headline.set_label(&headline);
+        self.detail.set_label(detail);
+        self.detail.set_tooltip_text(Some(detail));
     }
 
     // --- audience window --------------------------------------------------
 
-    fn on_present(self: &Rc<Self>, active: bool) {
-        if active && self.mirror.borrow().is_none() {
-            let window = mirror_window(&self.view);
-            self.add_shortcuts(&window);
-            window.connect_close_request(glib::clone!(
-                #[weak(rename_to = control)]
-                self,
-                #[upgrade_or]
-                glib::Propagation::Proceed,
-                move |_| {
-                    control.present.set_active(false);
-                    glib::Propagation::Proceed
-                }
-            ));
-            let inhibitor = self.app.inhibit(
-                Some(&self.window),
-                gtk::ApplicationInhibitFlags::IDLE,
-                Some("Presenting a window"),
-            );
-            self.mirror.replace(Some(Mirror {
-                window: window.clone(),
-                inhibitor,
-            }));
-            self.place_mirror();
-            window.present();
-        } else if !active && let Some(mirror) = self.mirror.take() {
-            self.record.set_active(false);
-            self.app.uninhibit(mirror.inhibitor);
-            mirror.window.set_child(gtk::Widget::NONE);
-            mirror.window.destroy();
+    fn open_mirror(self: &Rc<Self>) {
+        if self.mirror.borrow().is_some() {
+            return;
         }
+        let window = mirror_window(&self.view);
+        self.add_shortcuts(&window);
+        window.connect_close_request(glib::clone!(
+            #[weak(rename_to = control)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_| {
+                control.stop_sharing();
+                glib::Propagation::Proceed
+            }
+        ));
+        let inhibitor = self.app.inhibit(
+            Some(&self.window),
+            gtk::ApplicationInhibitFlags::IDLE,
+            Some("Presenting a window"),
+        );
+        self.mirror.replace(Some(Mirror {
+            window: window.clone(),
+            inhibitor,
+        }));
+        self.place_mirror();
+        window.present();
+    }
+
+    /// Closes the projector view. The last card stays chosen, so Present now starts again.
+    fn stop_sharing(&self) {
+        let Some(mirror) = self.mirror.take() else {
+            return;
+        };
+        self.record.set_active(false);
+        self.app.uninhibit(mirror.inhibitor);
+        mirror.window.set_child(gtk::Widget::NONE);
+        mirror.window.destroy();
+        self.freeze.set_active(false);
+        self.blank.set_active(false);
+        self.chosen.replace(self.view.source());
+        self.view.show_source(None);
+        self.refresh_state();
     }
 
     /// Other desktops, and a GNOME that has not restarted since the install, answer with an error. Presenting works anyway.
@@ -726,7 +1015,7 @@ impl Control {
             recorder.stop();
             return glib::Propagation::Stop;
         }
-        self.present.set_active(false);
+        self.stop_sharing();
         let sources: Vec<_> = self
             .cards
             .borrow()
@@ -750,7 +1039,9 @@ impl Control {
 }
 
 /// A shortcut that leaves the keys alone while a name is being typed.
-fn unless_typing(run: impl Fn(&Control) + 'static) -> impl Fn(&Control, &gtk::Widget) + 'static {
+fn unless_typing(
+    run: impl Fn(&Rc<Control>) + 'static,
+) -> impl Fn(&Rc<Control>, &gtk::Widget) + 'static {
     move |control, window| {
         let focus = window.root().and_then(|root| RootExt::focus(&root));
         if !focus.is_some_and(|widget| widget.is::<gtk::Text>()) {

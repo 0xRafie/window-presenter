@@ -21,13 +21,16 @@ RED, BLUE, GREEN, YELLOW, MAGENTA = (
 )
 BLACK = (0, 0, 0)
 
-# Places on the laptop screen. The app opens in the middle of it at 900x600.
-ADD, CANCEL, SHARE = (590, 279), (678, 328), (1245, 329)
-SCREENS, PRESENT, FLIP, RECORD = (630, 832), (802, 832), (1050, 832), (1387, 833)
-CAMERA, SIDE = (620, 362), (560, 770)
-CARD = [(900, 440), (1230, 440)]
-NAME = [(780, 538), (1110, 538)]
-TRASH = [(1037, 538), (1367, 538)]
+# Places on the laptop screen. The app opens in the middle of it at 900x640.
+ADD, ADD_SCREEN, CANCEL, SHARE = (878, 372), (1020, 372), (678, 328), (1245, 329)
+PRESENT, FLIP, SCREENS, CAMERA, RECORD = (1316, 311), (755, 563), (662, 607), (662, 695), (543, 767)
+STATUS, TITLE = (1150, 330), (700, 258)  # empty spots in the status bar and the title bar
+STOP = PRESENT  # one takes the place of the other
+CARD = [(944, 482), (1212, 482)]
+CARD_3 = (944, 683)
+NAME = [(880, 571), (1148, 571)]
+TRASH = [(1047, 571), (1315, 571), (1047, 772)]
+LAPTOP = (848, 603)  # the first screen in the dialog
 # Rows in the dialog, oldest window first; by the second time the app has two windows as well.
 GREEN_ROW, RED_ROW = 0, 2
 # Places on the projector (1280x720).
@@ -69,6 +72,18 @@ class Check:
             return near(seen[0], left) and near(seen[1], right or left)
 
         self.expect(name, self.until(test), f"left and right are {seen}")
+
+    def status(self, name, wanted):
+        """The colour of the status bar: green is sharing, blue is ready, orange needs attention, grey is off."""
+        seen = []
+
+        def test():
+            red, green, blue = seen[:] = self.desktop.shot(0).pixel(*STATUS)
+            now = ("ready" if blue > green + 10 else "sharing" if green > red + 10
+                   else "attention" if red > blue + 10 else "off")
+            return now == wanted
+
+        self.expect(name, self.until(test), f"the bar is {seen}")
 
     def overview(self, is_open):
         subprocess.run(["gdbus", "call", "--session", "-d", "org.gnome.Shell", "-o", "/org/gnome/Shell",
@@ -152,13 +167,20 @@ class Check:
         desktop.wait(0.7)
         self.expect("cancelling the dialog changes nothing",
                     self.app.poll() is None and near(desktop.shot(1).pixel(*LEFT), wallpaper))
+        self.status("the status bar says not sharing", "off")
 
         self.pick(GREEN_ROW)
+        self.status("a picked window is only ready", "ready")
+        self.expect("the audience does not see it yet", near(desktop.shot(1).pixel(*LEFT), wallpaper))
+        desktop.click(*PRESENT)
         self.audience_sees("a shared window fills the projector", GREEN, YELLOW)
+        self.status("the status bar turns green", "sharing")
         self.expect("it keeps its shape, with black at the sides",
                     near(desktop.shot(1).pixel(*EDGE), BLACK, 5))
         self.pick(RED_ROW)
-        self.audience_sees("a second window takes over", RED, BLUE)
+        self.audience_sees("adding a second window changes nothing for the audience", GREEN, YELLOW)
+        desktop.click(*CARD[1])
+        self.audience_sees("a click on it switches at once", RED, BLUE)
         desktop.key("1")
         self.audience_sees("key 1 shows the first window", GREEN, YELLOW)
         desktop.click(*CARD[1])
@@ -172,6 +194,7 @@ class Check:
 
         desktop.key("b")
         self.audience_sees("Black hides everything", BLACK)
+        self.status("the status bar warns about it", "attention")
         desktop.key("b")
         self.audience_sees("Black again brings it back", RED, BLUE)
         moving = lambda: desktop.shot(1).region(*COUNTER) != (
@@ -180,6 +203,7 @@ class Check:
         desktop.key("f")
         desktop.wait(0.4)
         self.expect("Freeze holds the picture", not moving())
+        self.status("the status bar warns about that too", "attention")
         desktop.key("f")
         desktop.wait(0.4)
         self.expect("Freeze again lets it run", moving())
@@ -188,15 +212,26 @@ class Check:
         desktop.click(*FLIP)
         self.audience_sees("Flip again swaps back", RED, BLUE)
 
+        desktop.click(*STOP)
+        self.audience_sees("Stop sharing closes the projector view", wallpaper)
+        self.status("and the window stays ready", "ready")
+        desktop.click(*CARD[0])
+        desktop.wait(0.5)
+        self.expect("a click on a card only chooses it", near(desktop.shot(1).pixel(*LEFT), wallpaper))
         desktop.click(*PRESENT)
-        self.audience_sees("Present closes the projector view", wallpaper)
-        desktop.click(*PRESENT)
-        self.audience_sees("Present opens it again", RED, BLUE)
+        self.audience_sees("Present now shows it", GREEN, YELLOW)
+        desktop.click(*CARD[1])
+        self.audience_sees("and a click switches again", RED, BLUE)
         desktop.wait(0.5)
         desktop.key("Escape")
-        self.audience_sees("Esc closes the projector view", wallpaper)
+        self.audience_sees("Esc stops as well", wallpaper)
         desktop.click(*PRESENT)
-        self.audience_sees("and Present still works after Esc", RED, BLUE)
+        self.audience_sees("and Present now still works after Esc", RED, BLUE)
+        desktop.click(*TITLE)
+        desktop.key("Escape")
+        self.audience_sees("Esc works in the control window too", wallpaper)
+        desktop.key("Return")
+        self.audience_sees("and Return presents", RED, BLUE)
 
         red.send_signal(signal.SIGUSR1)
         self.expect("a window that turns tall stays whole", self.until(
@@ -212,7 +247,7 @@ class Check:
         self.expect("and small again", self.until(
             lambda: near(desktop.shot(1).pixel(*EDGE), BLACK, 5)))
         self.audience_sees("in the right colours as well", RED, BLUE)
-        desktop.click(*SIDE)  # brings the control window back to the front
+        desktop.click(*TITLE)  # brings the control window back to the front
 
         name = (NAME[1][0] - 60, NAME[1][1] - 12, NAME[1][0] + 100, NAME[1][1] + 12)
         before = desktop.shot(0).region(*name)
@@ -223,10 +258,25 @@ class Check:
         self.expect("a window can be renamed", desktop.shot(0).region(*name) != before)
         self.audience_sees("typing a name triggers no shortcut", RED, BLUE)
 
+        desktop.click(*ADD_SCREEN)
+        desktop.wait(1.5)
+        desktop.click(*LAPTOP)
+        desktop.wait(0.4)
+        desktop.click(*SHARE)
+        desktop.wait(1)
+        desktop.click(*CARD_3)
+        whole = (TITLE[0] * 2 / 3, TITLE[1] * 2 / 3)  # the same spot on the smaller projector
+        self.expect("a whole screen can be shown", self.until(
+            lambda: near(desktop.shot(1).pixel(*whole), desktop.shot(0).pixel(*TITLE), 10)
+            and near(desktop.shot(1).pixel(*LEFT), wallpaper)))
+        desktop.click(*TRASH[2])
+        self.audience_sees("and removed", BLACK)
+
         desktop.click(*CARD[0])
         self.audience_sees("back to the first window", GREEN, YELLOW)
         green.terminate()
         self.audience_sees("a closed window leaves a black screen", BLACK)
+        self.status("the status bar asks for another one", "attention")
         text = desktop.shot(1)
         self.expect("that says sharing stopped",
                     any(max(text.pixel(x, y)) > 90 for x in range(560, 720) for y in range(345, 375)))
@@ -234,6 +284,8 @@ class Check:
         self.audience_sees("the other window is still there", RED, BLUE)
 
         desktop.click(*CAMERA)
+        desktop.wait(1)
+        desktop.click(*CARD[1])
         self.audience_sees("a camera can be shown", MAGENTA)
         desktop.click(*TRASH[1])
         self.audience_sees("the trash button stops it", BLACK)

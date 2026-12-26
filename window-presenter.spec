@@ -33,6 +33,7 @@ cargo build --release --locked
 %install
 install -Dm 755 target/release/window-presenter %{buildroot}%{_bindir}/window-presenter
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/*.desktop
+install -Dm 644 data/icon.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/io.github._0xRafie.WindowPresenter.png
 install -Dm 644 -t %{buildroot}%{_datadir}/gnome-shell/extensions/window-presenter@0xrafie.github.io extension/*
 
 %files
@@ -40,11 +41,13 @@ install -Dm 644 -t %{buildroot}%{_datadir}/gnome-shell/extensions/window-present
 %doc README.md
 %{_bindir}/window-presenter
 %{_datadir}/applications/*.desktop
+%{_datadir}/icons/hicolor/512x512/apps/*.png
 %{_datadir}/gnome-shell/extensions/window-presenter@0xrafie.github.io/
 
 %changelog
 * Sun Dec 27 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.2.0~rc2-1
 - Keep the projector picture in place while the GNOME overview is open
+- New window: clear sharing status, a red Stop button, whole screens, and an icon
 
 * Sat Dec 26 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.2.0~rc1-1
 - Rewrite in Rust, with the same features
