@@ -1,6 +1,7 @@
 //! Live sources: windows from the desktop portal, and cameras.
 
 use std::cell::{OnceCell, RefCell};
+use std::io::Write as _;
 use std::sync::OnceLock;
 
 use gst::prelude::*;
@@ -114,7 +115,13 @@ impl Source {
                     gst::MessageView::Eos(_) => source.stop(),
                     gst::MessageView::Error(error) => {
                         let debug = error.debug().unwrap_or_default();
-                        println!("{}: {} ({debug})", source.name(), error.error());
+                        // Not println, which would end the app once its terminal is closed.
+                        let _ = writeln!(
+                            std::io::stdout(),
+                            "{}: {} ({debug})",
+                            source.name(),
+                            error.error()
+                        );
                         source.stop();
                     }
                     _ => {}

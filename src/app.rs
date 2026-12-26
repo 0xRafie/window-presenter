@@ -1,6 +1,7 @@
 //! The control window on the presenter's own screen.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::io::Write as _;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -718,7 +719,7 @@ impl Control {
     }
 
     fn show_error(&self, message: &str) {
-        eprintln!("{message}");
+        let _ = writeln!(std::io::stderr(), "{message}"); // eprintln would panic without a terminal
         let toast = adw::Toast::builder()
             .title(glib::markup_escape_text(message))
             .timeout(8)
