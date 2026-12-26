@@ -33,6 +33,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: framesPerSecond)
         configuration.showsCursor = cursor
         configuration.ignoreShadowsSingleWindow = true
+        configuration.colorSpaceName = CGColorSpace.sRGB
         fit()
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)

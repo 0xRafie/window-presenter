@@ -59,7 +59,11 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
                let window = windows.first(where: { name($0).contains(arguments[i + 1]) }) { present(window) }
         }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { if let self, self.control.occlusionState.contains(.visible) { Task { await self.reload(); await self.takePictures() } } }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.checkShown()
+                if self.control.occlusionState.contains(.visible) { Task { await self.reload(); await self.takePictures() } }
+            }
         }
     }
 
@@ -232,6 +236,14 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         let onTarget = target.map { CGDisplayBounds($0).intersects(window.frame) } ?? false
         Task {
             do { try await capture.start(window: window, cursor: !onTarget) } catch { if self.capture === capture { lost() } }
+        }
+    }
+
+    /// The capture does not always end when the window is closed.
+    private func checkShown() {
+        if let shown, (CGWindowListCopyWindowInfo([.optionIncludingWindow], shown) as? [Any])?.isEmpty != false {
+            capture?.stop()
+            lost()
         }
     }
 

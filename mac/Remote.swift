@@ -7,7 +7,9 @@ final class Remote: NSPanel {
     private let row: NSStackView
 
     init(buttons: [NSButton]) {
+        for button in buttons { button.controlSize = .small }
         row = NSStackView(views: buttons)
+        row.spacing = 6
         super.init(contentRect: .init(x: 0, y: 0, width: 264, height: 192), styleMask: [.titled, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: false)
         title = "Presenting"
         titleVisibility = .hidden

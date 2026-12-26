@@ -3,7 +3,7 @@
 import AppKit
 
 let presenter = CommandLine.arguments[1], pictures = CommandLine.arguments[2]
-let window = NSWindow(contentRect: .init(x: 80, y: 120, width: 640, height: 360), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+var window: NSWindow! = NSWindow(contentRect: .init(x: 80, y: 120, width: 640, height: 360), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
 let counter = NSTextField(labelWithString: "0")
 var failures = 0
 
@@ -25,6 +25,14 @@ func run(_ path: String, _ arguments: [String]) -> Process {
 }
 
 func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+
+/// Clicks the title bar, which makes this the front app the way a person does.
+@MainActor func click(_ window: NSWindow) {
+    let place = CGPoint(x: window.frame.midX, y: NSScreen.screens[0].frame.maxY - window.frame.maxY + 8)
+    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: place, mouseButton: .left)!.post(tap: .cghidEventTap)
+    }
+}
 
 func press(_ key: CGKeyCode) {
     for down in [true, false] {
@@ -94,20 +102,22 @@ func missionControl(_ open: Bool) async {
     let after = await picture("live-2")?.representation(using: .png, properties: [:])
     check("live again after Mission Control", before != nil && before != after)
 
-    let second = NSWindow(contentRect: .init(x: 300, y: 300, width: 640, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
+    var second: NSWindow! = NSWindow(contentRect: .init(x: 300, y: 300, width: 640, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
     second.title = "Second window"
     second.isReleasedWhenClosed = false
     second.backgroundColor = .init(srgbRed: 0, green: 0, blue: 1, alpha: 1)
-    NSRunningApplication.current.activate(options: .activateAllWindows)
-    second.makeKeyAndOrderFront(nil)
+    second.orderFrontRegardless()
+    click(second)
     await wait(1)
     press(35) // Control-Option-P: show the front window
     await wait(2.5)
     await sees("shortcut-shows-the-front-window", "bbbbk", at: whole)
     second.close()
-    await wait(1.5)
+    second = nil
+    await wait(3)
     await sees("front-window-closed", "kkkkk", at: whole)
-    window.makeKeyAndOrderFront(nil)
+    window.orderFrontRegardless()
+    click(window)
     await wait(1)
     press(35)
     await wait(2.5)
@@ -138,7 +148,8 @@ func missionControl(_ open: Bool) async {
     window.deminiaturize(nil)
     await wait(1.5)
     window.close()
-    await wait(2)
+    window = nil
+    await wait(3)
     await sees("closed", "kkkkk", at: whole)
     app.terminate()
     app.waitUntilExit()
