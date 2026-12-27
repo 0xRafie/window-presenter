@@ -7,7 +7,7 @@ Your other windows, notes and notifications stay on the laptop. For **Mac** and 
 
 | Mac | Linux |
 |---|---|
-| ![The Mac app while it shows one of four windows](mac/docs/screenshot.png) | ![The Linux app while it shares one of two windows](docs/screenshot.png) |
+| <img src="mac/docs/screenshot.png" width="440" alt="The Mac app while it shows one of four windows"> | <img src="docs/screenshot.png" width="440" alt="The Linux app while it shares one of two windows"> |
 
 Inspired by [Presenter Mode](https://github.com/benjones/presenterMode) for macOS by Ben Jones. Both apps are written
 from scratch: the Mac app in Swift, the Linux app in Rust with GTK4 and PipeWire.
