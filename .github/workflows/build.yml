@@ -11,25 +11,36 @@ permissions:
 
 jobs:
   rpm:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     container: fedora:44
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Install build tools
-        run: dnf -y install --setopt=install_weak_deps=False git tar rpm-build python3-devel desktop-file-utils python3-pytest ffmpeg-free
       - uses: actions/checkout@v7
+      - name: Install build tools
+        run: |
+          dnf -y install --setopt=install_weak_deps=False dnf5-plugins tar rpm-build clippy rustfmt ffmpeg-free xorg-x11-server-Xvfb
+          dnf -y builddep --setopt=install_weak_deps=False window-presenter.spec
       - name: Build the RPM
         run: dev/build-rpm.sh
-      - name: Install it like a user would
-        run: dnf -y install --setopt=install_weak_deps=False ./dist/*.rpm
-      - name: Test the installed app
+      - name: Upgrade from the Python version like a user would
         run: |
-          rm -rf window_presenter
-          python3 -m pytest -q tests
-          python3 -c "import window_presenter.app"
+          dnf -y install --setopt=install_weak_deps=False https://github.com/0xRafie/window-presenter/releases/download/v0.1.2/window-presenter-0.1.2-1.fc44.noarch.rpm
+          dnf -y install --setopt=install_weak_deps=False ./dist/*.rpm
+          test ! -e /usr/lib/python3*/site-packages/window_presenter
+          ! ldd /usr/bin/window-presenter | grep "not found"
+      - name: Test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          xvfb-run -a cargo test --locked
       - uses: actions/upload-artifact@v7
         with:
-          name: rpm
+          name: rpm-${{ matrix.arch }}
           path: dist/*.rpm
 
   release:
@@ -41,7 +52,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: rpm
-      - run: gh release create "$GITHUB_REF_NAME" ./*.rpm --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          pattern: rpm-*
+          merge-multiple: true
+      # v0.2.0-rc1 and the like stay out of the way of "latest".
+      - run: gh release create "$GITHUB_REF_NAME" ./*.rpm --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
         env:
           GH_TOKEN: ${{ github.token }}
