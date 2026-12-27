@@ -58,3 +58,22 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" ./*.rpm --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # After the release, so that a wait for one of GitHub's few Mac runners does not hold up the RPMs.
+  mac:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: macos-26
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: mac/build.sh
+      - name: Attach the app to the release
+        run: |
+          zip="WindowPresenter-${GITHUB_REF_NAME#v}-mac-arm64.zip"
+          ditto -c -k --keepParent mac/build/WindowPresenter.app "$zip"
+          gh release upload "$GITHUB_REF_NAME" "$zip" --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

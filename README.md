@@ -3,7 +3,7 @@
 # Window Presenter
 
 Show **a single window** on a projector or HDMI screen on Linux, like sharing one window in Teams or Zoom.
-Your other windows, notes and notifications stay on the laptop.
+Your other windows, notes and notifications stay on the laptop. There is also a [Mac app](mac/README.md).
 
 ![Window Presenter while it shares one of two windows](docs/screenshot.png)
 

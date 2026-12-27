@@ -5,16 +5,24 @@
 Shows **a single window** on a projector or HDMI screen. When you open Mission Control (four-finger swipe) to look
 for something, the audience keeps seeing the last picture of that window instead of your other windows.
 
-## Build
+## Install
 
-Needs macOS 14 or later and the Command Line Tools (`xcode-select --install`).
+For a Mac with Apple silicon and macOS 14 or later.
+
+1. Download [WindowPresenter-0.2.0-mac-arm64.zip](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.zip),
+   open it, and move **WindowPresenter** to Applications.
+2. Open the app. macOS says it could not verify it, because it is not signed with a paid Apple developer account. Click
+   **Done**, then go to System Settings → Privacy & Security and click **Open Anyway**.
+3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again.
+
+### Or build it yourself
+
+This also works on an Intel Mac, though nobody has tried. It needs the Command Line Tools (`xcode-select --install`).
 
 ```bash
 mac/build.sh
 open mac/build/WindowPresenter.app
 ```
-
-macOS asks once for **Screen & System Audio Recording**. Allow it, then open the app again.
 
 ## How to use
 
@@ -82,5 +90,5 @@ offers that choice and it is enough for you, you do not need this app.
 
 ## Test
 
-`mac/dev/test.sh` shows a test window on a practice projector and checks the audience's picture. It takes about two
+`mac/dev/test.sh` shows a test window on a practice projector and checks the audience's picture. It takes about three
 minutes, opens Mission Control and switches desktops, so do not use the Mac meanwhile.
