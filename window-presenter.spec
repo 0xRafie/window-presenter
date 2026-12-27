@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           window-presenter
-Version:        0.2.0~rc2
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Show a single window on the projector
 License:        MIT
@@ -45,7 +45,8 @@ install -Dm 644 -t %{buildroot}%{_datadir}/gnome-shell/extensions/window-present
 %{_datadir}/gnome-shell/extensions/window-presenter@0xrafie.github.io/
 
 %changelog
-* Sun Dec 27 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.2.0~rc2-1
+* Sun Dec 27 2026 0xRafie <0xRafie@users.noreply.github.com> - 0.2.0-1
+- Choose first, then Present now: nothing is shared by accident
 - Keep the projector picture in place while the GNOME overview is open
 - New window: clear sharing status, a red Stop button, whole screens, and an icon
 
