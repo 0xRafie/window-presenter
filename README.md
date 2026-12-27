@@ -2,15 +2,25 @@
 
 # Window Presenter
 
-Show **a single window** on a projector or HDMI screen on Linux, like sharing one window in Teams or Zoom.
-Your other windows, notes and notifications stay on the laptop. There is also a [Mac app](mac/README.md).
+Show **a single window** on a projector or HDMI screen, like sharing one window in Teams or Zoom.
+Your other windows, notes and notifications stay on the laptop. For **Mac** and **Linux**.
 
 ![Window Presenter while it shares one of two windows](docs/screenshot.png)
 
-Inspired by [Presenter Mode](https://github.com/benjones/presenterMode) for macOS by Ben Jones.
-Written from scratch for Linux with GTK4 and PipeWire.
+Inspired by [Presenter Mode](https://github.com/benjones/presenterMode) for macOS by Ben Jones. Both apps are written
+from scratch: the Mac app in Swift, the Linux app in Rust with GTK4 and PipeWire.
 
-## Install (Fedora 44)
+## Install
+
+### Mac (Apple silicon, macOS 14 or later)
+
+1. Download [WindowPresenter-0.2.0-mac-arm64.zip](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.zip),
+   open it, and move **WindowPresenter** to Applications.
+2. Open the app. macOS says it could not verify it, because it is not signed with a paid Apple developer account. Click
+   **Done**, then go to System Settings → Privacy & Security and click **Open Anyway**.
+3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again.
+
+### Linux (Fedora 44)
 
 ```bash
 sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/window-presenter-0.2.0-1.fc44.$(uname -m).rpm
@@ -19,7 +29,16 @@ sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v
 Log out and back in once, so that GNOME finds the part that protects the projector from the overview. Then open
 **Window Presenter** from the app menu. To remove it: `sudo dnf remove window-presenter`.
 
-## How to use
+## How to use on a Mac
+
+1. Connect HDMI. In System Settings → Displays, use it as an **extended display**, not a mirror.
+2. Choose a window in the app and press **Present now**. The audience sees that window and nothing else.
+3. Press **Stop** in the small panel when you are done.
+
+The [Mac guide](mac/README.md) has the rest: shortcuts, macOS's own window picker, PowerPoint, whole screens and
+desktops, and the limits.
+
+## How to use on Linux
 
 1. Connect HDMI. In Settings → Displays, choose **Join** (GNOME) or **Extend** (KDE), not Mirror.
 2. Click **Add window…**, pick a window, then click **Share**. The audience does not see it yet.
@@ -49,7 +68,7 @@ three-finger swipe) to look for something: on GNOME the projector keeps showing 
 | Cameras | | Show a USB camera |
 | Recording (●) | | Save what the audience sees, plus a microphone, to your Videos folder (`.webm`) |
 
-## Limits
+## Limits on Linux
 
 - Tested on Fedora 44 with GNOME and two virtual screens. Not tested on KDE yet.
 - Wayland does not let apps list windows. You pick them one at a time in the desktop's own dialog, and they are
@@ -58,10 +77,12 @@ three-finger swipe) to look for something: on GNOME the projector keeps showing 
 
 ## Development
 
+For the Mac app, see [Build it yourself](mac/README.md#or-build-it-yourself) and [Test](mac/README.md#test). For Linux:
+
 ```bash
 docker build -t window-presenter-test -f dev/Containerfile dev
 docker run --rm -v "$PWD":/src -w /src window-presenter-test xvfb-run -a cargo test
 dev/start-gui-test.sh   # virtual GNOME with two screens; dev/gui-check.py then clicks through the whole app
 ```
 
-Pushing a `v*` tag makes GitHub Actions publish a release with the `.rpm`.
+Pushing a `v*` tag makes GitHub Actions publish a release with the `.rpm` files and the Mac `.zip`.
