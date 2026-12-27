@@ -16,13 +16,12 @@ final class Picker: NSObject, SCContentSharingPickerObserver {
     init(done: @escaping (Source?) -> Void) { self.done = done }
 
     /// Never for the running stream: that way the picker adds windows to it and stays open.
-    func open(without windows: [CGWindowID]) {
+    func open() {
         guard !isOpen else { return }
         isOpen = true
         let picker = SCContentSharingPicker.shared
         var configuration = SCContentSharingPickerConfiguration()
         configuration.allowedPickerModes = [.singleWindow, .singleDisplay]
-        configuration.excludedWindowIDs = windows.map(Int.init)
         picker.defaultConfiguration = configuration
         picker.maximumStreamCount = 9 // this app always captures something, and with the usual limit of one the picker does not open
         picker.add(self)

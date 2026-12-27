@@ -37,7 +37,8 @@ sharing** brings it back.
 the menu). It is only for trying things out. The Mac behaves as if a second screen is connected, so PowerPoint opens its Presenter View too.
 
 **PowerPoint:** first share any window, then start the slide show. The slides go to the projector by
-themselves, never the Presenter View with your notes.
+themselves, not the Presenter View with your notes. If you choose the Presenter View yourself, the app first asks whether
+the audience may see your notes.
 
 **From any app:** press `⌃⌥P` (Control-Option-P) and the window in front of you goes to the projector.
 

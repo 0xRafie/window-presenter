@@ -135,14 +135,14 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
         let own = ProcessInfo.processInfo.processIdentifier
-        if case .window(let id) = shown, content.windows.contains(where: { $0.windowID == id && $0.title?.contains("Presenter View") == true }) {
+        var notes: CGWindowID?
+        if case .window(let id) = shown, id != confirmed, content.windows.contains(where: { $0.windowID == id && showsNotes($0) }) {
+            notes = id
             capture?.stop()
             lost()
         }
         let found = content.windows.filter { window in
             guard let app = window.owningApplication, app.processID != own, let title = window.title, !title.isEmpty else { return false }
-            // PowerPoint's Presenter View holds the speaker notes, which the audience must never see.
-            if title.contains("Presenter View") { return false }
             return window.frame.width >= 200 && window.frame.height >= 150 && isOpen(window.windowID, app: app.processID)
                 && NSRunningApplication(processIdentifier: app.processID)?.activationPolicy == .regular
         }.sorted { (rank($0), name($0), $0.windowID) < (rank($1), name($1), $1.windowID) }
@@ -152,7 +152,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         grid.reloadData()
         update()
         // A slide show that starts during a presentation is what the audience came for.
-        if presenting, let slides = windows.first(where: { isSlideShow($0) && !before.contains($0.windowID) }) { present(.window(slides.windowID)) }
+        if presenting, let slides = windows.first(where: { isSlideShow($0) && !before.contains($0.windowID) }) { present(.window(slides.windowID)) } else if let notes { warn(notes) }
     }
 
     /// Small pictures for the cards, taken again every few seconds.
@@ -200,10 +200,13 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     private func name(_ window: SCWindow) -> String { "\(window.owningApplication?.applicationName ?? ""): \(window.title ?? "")" }
 
-    /// Windows shown before come first, then slide shows, then the rest.
+    /// Windows shown before come first, then slide shows, then the rest, and speaker notes last.
     private func rank(_ window: SCWindow) -> Int {
-        history.firstIndex(of: window.windowID) ?? (isSlideShow(window) ? history.count : history.count + 1)
+        history.firstIndex(of: window.windowID) ?? history.count + (isSlideShow(window) ? 0 : showsNotes(window) ? 2 : 1)
     }
+
+    /// PowerPoint's Presenter View holds the speaker notes, which the audience should not see by accident.
+    private func showsNotes(_ window: SCWindow) -> Bool { window.title?.contains("Presenter View") == true }
 
     /// Only PowerPoint's own, not a web page about slide shows. The test's window comes from a program without a bundle.
     private func isSlideShow(_ window: SCWindow) -> Bool {
@@ -289,9 +292,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     @objc private func pickOnScreen() {
         guard !picker.isOpen else { return }
-        let titles = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? []
-        let notes = titles.filter { ($0["kCGWindowName"] as? String)?.contains("Presenter View") == true }.compactMap { $0["kCGWindowNumber"] as? CGWindowID }
-        picker.open(without: notes)
+        picker.open()
         hideControl(true)
     }
 
@@ -320,7 +321,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
                 return openControl()
             }
             present(source)
-            control.orderBack(nil)
+            if control.attachedSheet == nil { control.orderBack(nil) }
             showRemote()
         }
     }
@@ -341,6 +342,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     /// Shows something on the projector, opening the projector view first if needed.
     private func present(_ source: Source) {
+        if case .window(let id) = source, id != confirmed, window(id).map(showsNotes) == true { return warn(id) }
+        if source != confirmed.map({ .window($0) }) { confirmed = nil }
+        control.attachedSheet.map { control.endSheet($0) } // the question is no longer about what is shown
         openProjector()
         guard source != shown else { return update() }
         shown = source
@@ -368,6 +372,24 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         look()
         update()
     }
+
+    private func warn(_ id: CGWindowID) {
+        guard control.attachedSheet == nil else { return }
+        openControl()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Show your speaker notes?"
+        alert.informativeText = "This is a Presenter View. The audience would see your notes and the next slide. To keep them private, share the full-screen slide show instead."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Show anyway")
+        alert.beginSheetModal(for: control) { [weak self] answer in
+            guard let self, answer == .alertSecondButtonReturn else { return }
+            confirmed = id
+            present(.window(id))
+        }
+    }
+    /// The Presenter View that the presenter wants to show. Asked again after something else was shown.
+    private var confirmed: CGWindowID?
 
     private func presentThisDesktop() {
         if let desktop = Desktop.all.first(where: { $0.id == Desktop.current }) { presentFresh(.desktop(desktop)) } else { NSSound.beep() }
@@ -466,6 +488,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         presenting = false
         chosen = shown ?? chosen
         shown = nil
+        confirmed = nil
         capture?.stop()
         capture = nil
         watch?.invalidate()

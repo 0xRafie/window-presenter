@@ -263,11 +263,25 @@ func pickerIsOpen() -> Bool {
     await wait(1)
     press(35)
     await wait(2.5)
-    await sees("shortcut-never-shows-the-presenter-view", "rbrbk", at: whole)
-    second.title = "Second window"
+    await sees("the-presenter-view-asks-first", "rbrbk", at: whole)
+    func answer(_ button: String) async {
+        let question = "tell application \"System Events\" to tell (first process whose unix id is \(app.processIdentifier)) to click button \"\(button)\" of sheet 1 of window \"Window Presenter\""
+        let click = run("/usr/bin/osascript", ["-e", question])
+        click.waitUntilExit()
+        check("the question has the button \(button)", click.terminationStatus == 0)
+        await wait(2.5)
+    }
+    await answer("Cancel")
+    await sees("cancel-keeps-the-notes-private", "rbrbk", at: whole)
+    click(second)
+    await wait(1)
     press(35)
     await wait(2.5)
-    await sees("shortcut-shows-the-front-window-again", "bbbbk", at: whole)
+    await answer("Show anyway")
+    await sees("show-anyway-shows-the-presenter-view", "bbbbk", at: whole)
+    await wait(2.5)
+    await sees("and-it-stays", "bbbbk", at: whole)
+    second.title = "Second window"
     second.close()
     second = nil
     await wait(4.5)
