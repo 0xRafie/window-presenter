@@ -31,7 +31,7 @@ window in a video call. Everything else on the laptop stays private.
 cargo build --release --locked
 
 %install
-install -Dm 755 target/release/window-presenter %{buildroot}%{_bindir}/window-presenter
+install -Dm 755 "${CARGO_TARGET_DIR:-target}/release/window-presenter" %{buildroot}%{_bindir}/window-presenter
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/*.desktop
 install -Dm 644 data/icon.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/io.github._0xRafie.WindowPresenter.png
 install -Dm 644 -t %{buildroot}%{_datadir}/gnome-shell/extensions/window-presenter@0xrafie.github.io extension/*
