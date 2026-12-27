@@ -287,19 +287,35 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
 
     // MARK: Picking on the screen itself
 
-    /// Uses the list as it is: a fresh one can take seconds on a busy Mac. `picked` checks the choice against a fresh one.
     @objc private func pickOnScreen() {
-        picker.open(tabs.selectedSegment == 0 ? .window : .screen, on: sources, allowed: Set(windows.map(\.windowID)))
-        // It would cover what the presenter wants to point at. Only now: an app without a window stops being the active one.
-        control.orderOut(nil)
+        guard !picker.isOpen else { return }
+        let titles = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? []
+        let notes = titles.filter { ($0["kCGWindowName"] as? String)?.contains("Presenter View") == true }.compactMap { $0["kCGWindowNumber"] as? CGWindowID }
+        picker.open(without: notes)
+        hideControl(true)
     }
+
+    /// The window would cover what the presenter wants to point at, so it waits outside the screens. When it is closed or
+    /// left out of the picker instead, another app gets the keyboard, and Esc no longer cancels.
+    private func hideControl(_ hidden: Bool) {
+        control.alphaValue = hidden ? 0 : 1 // macOS keeps a corner of it on the screen
+        control.ignoresMouseEvents = hidden
+        if hidden {
+            home = control.frame
+            control.setFrameOrigin(.init(x: -9000, y: -9000))
+        } else {
+            control.setFrame(home, display: true)
+        }
+    }
+    private var home = NSRect.zero
 
     /// The click on "Share This Window" already was the "present now", so this shows it at once.
     private func picked(_ source: Source?) {
+        hideControl(false)
         guard let source else { return openControl() }
         Task {
             await reload()
-            if case .window(let id) = source, window(id) == nil {
+            guard isThere(source) else {
                 NSSound.beep()
                 return openControl()
             }
@@ -463,6 +479,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     /// Stopping from the small panel brings the window back, which also shows that it has stopped.
     @objc private func stopFromPanel() {
         stop()
+        picker.finish(nil)
         openControl()
     }
 
@@ -470,6 +487,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     @objc private func flipFreeze() { if presenting { freezeButton.performClick(nil) } }
 
     @objc private func openControl() {
+        if picker.isOpen { return picker.finish(nil) } // comes back here
         control.deminiaturize(nil)
         control.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -479,7 +497,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     func windowDidResignKey(_ notification: Notification) { showRemote() }
 
     private func showRemote() {
-        if presenting, panelBox.state == .on, !control.isKeyWindow { remote.appear(avoiding: target) } else { remote.orderOut(nil) }
+        if presenting, panelBox.state == .on, !control.isKeyWindow, !picker.isOpen { remote.appear(avoiding: target) } else { remote.orderOut(nil) }
     }
 
     @objc private func togglePanel() {
@@ -492,7 +510,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         freezeButton.state = .off
         let capture = Capture(layers: [audience.picture])
         self.capture = capture
-        capture.onStop = { [weak self] in self?.lost() }
+        capture.onStop = { [weak self] byPresenter in
+            if byPresenter { self?.stopFromPanel() } else { self?.lost() }
+        }
         Task {
             do { try await start(capture) } catch { if self.capture === capture { lost() } }
         }
@@ -526,6 +546,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     @objc private func toggleFlip() { audience.flipped = flipButton.state == .on }
 
     private func key(_ event: NSEvent) -> Bool {
+        if picker.isOpen || event.timestamp < picker.closed { return true } // the Esc that closes the picker must not stop sharing
         guard event.window === control, event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               !(control.firstResponder is NSText), let pressed = event.charactersIgnoringModifiers?.lowercased() else { return false }
         if let number = Int(pressed), number >= 1, number <= listed.count { choose(listed[number - 1]); return true }
@@ -602,7 +623,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             return
         }
         let capture = Capture(layers: [previewView.layer!, remote.picture.layer!])
-        capture.onStop = { [weak self] in self?.previewed = nil }
+        capture.onStop = { [weak self] _ in self?.previewed = nil }
         preview = capture
         try? await capture.start(screen: display, without: [], framesPerSecond: 15)
     }
@@ -708,6 +729,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         pickButton.target = self
         pickButton.action = #selector(pickOnScreen)
         pickButton.toolTip = "Point at it on the screen itself, like in Zoom or Teams"
+        pickButton.isHidden = !Picker.works
         tabs.selectedSegment = 0
         tabs.controlSize = .large
         tabs.target = self

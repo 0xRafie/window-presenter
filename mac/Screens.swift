@@ -63,7 +63,16 @@ final class AudienceWindow: NSWindow {
         setFrame(screen.frame, display: true)
         picture.contentsScale = screen.backingScaleFactor
         orderFrontRegardless()
+        CGSAddWindowsToSpaces(CGSMainConnectionID(), [windowNumber] as CFArray, [space] as CFArray)
     }
+
+    /// macOS's picker opens on every screen and hides all windows above level 8, except those in a Space of their own.
+    private let space: UInt64 = {
+        let connection = CGSMainConnectionID(), space = CGSSpaceCreate(connection, 1, nil)
+        CGSSpaceSetAbsoluteLevel(connection, space, 100) // above the picker, below the lock screen
+        CGSShowSpaces(connection, [space] as CFArray)
+        return space
+    }()
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }

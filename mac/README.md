@@ -26,8 +26,9 @@ macOS asks once for **Screen & System Audio Recording**. Allow it, then open the
 2. Choose a window in the app and press **Present now**. While you are sharing, a click on another one switches at once.
 3. Go on in your other apps. A small panel shows what the audience sees. **Stop** in that panel ends it.
 
-**Rather point at the window itself?** Click **Pick on screen…**. The window under your pointer lights up, as in Zoom and
-Teams, and a click on **Share This Window** shows it to the audience. `Esc` cancels.
+**Rather point at the window itself?** Click **Pick on screen…**. It opens macOS's own picker, the same one as in Zoom and
+Teams: point at a window and click **Share This Window**, or **Share Entire Screen** at the top. You can swipe to another
+desktop first. `Esc` cancels, and the audience never sees the picker. (macOS 15.2 or later.)
 
 **Panel in the way?** Drag it anywhere, or close it with **×**; sharing goes on. The checkbox **Small panel while
 sharing** brings it back.

@@ -1,11 +1,12 @@
 // Opens a red/blue test window, shows it with Window Presenter on a practice projector and checks what the audience sees.
-// Run it with dev/test.sh. It takes about two minutes, presses a few shortcuts, opens Mission Control and switches desktops.
+// Run it with dev/test.sh. It takes about three minutes, presses a few shortcuts, opens Mission Control and switches desktops.
 import AppKit
 
 let presenter = CommandLine.arguments[1], pictures = CommandLine.arguments[2]
 var window: NSWindow! = NSWindow(contentRect: .init(x: 80, y: 120, width: 640, height: 360), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
 let counter = NSTextField(labelWithString: "0")
 var failures = 0
+let onGitHub = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] != nil
 
 final class Halves: NSView {
     override func draw(_ dirtyRect: NSRect) {
@@ -14,6 +15,21 @@ final class Halves: NSView {
         NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1).setFill()
         NSRect(x: bounds.midX, y: 0, width: bounds.width / 2, height: bounds.height).fill()
     }
+}
+
+/// Opens the app the way a person does. Started from here, macOS would count its picker as the terminal's, and close it
+/// whenever `screencapture` ends. GitHub's machines let only the terminal capture the screen, so there it has to be that way.
+@MainActor func launch(_ arguments: [String]) async -> NSRunningApplication {
+    if onGitHub {
+        let process = run(presenter, arguments)
+        await wait(2)
+        return NSRunningApplication(processIdentifier: process.processIdentifier)!
+    }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.arguments = arguments
+    configuration.createsNewApplicationInstance = true
+    let bundle = URL(fileURLWithPath: presenter).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    return try! await NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
 }
 
 func run(_ path: String, _ arguments: [String]) -> Process {
@@ -35,6 +51,10 @@ func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds
 }
 
 func press(_ key: CGKeyCode, _ flags: CGEventFlags = [.maskControl, .maskAlternate]) {
+    // Esc in a terminal would stop whatever runs there.
+    if key == 53, NSWorkspace.shared.frontmostApplication?.executableURL?.lastPathComponent != "WindowPresenter" {
+        return check("Esc goes to Window Presenter", false, NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing in front")
+    }
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!
         event.flags = key > 122 ? [flags, .maskSecondaryFn, .maskNumericPad] : flags // arrow keys carry two more
@@ -94,12 +114,107 @@ func missionControl(_ open: Bool) async {
     check("Mission Control \(open ? "opens" : "closes")", missionControlIsOpen() == open)
 }
 
+func pickerIsOpen() -> Bool {
+    (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]).contains {
+        $0["kCGWindowOwnerName"] as? String == "Control Center" && $0["kCGWindowLayer"] as? Int == 499
+    }
+}
+
+@MainActor func point(at window: NSWindow, click: Bool) async {
+    let middle = CGPoint(x: window.frame.midX, y: NSScreen.screens[0].frame.maxY - window.frame.midY)
+    for (type, pause) in [(CGEventType.mouseMoved, 1), (.leftMouseDown, 0.1), (.leftMouseUp, 2.5)] where click || type == .mouseMoved {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: middle, mouseButton: .left)!.post(tap: .cghidEventTap)
+        await wait(pause)
+    }
+}
+
+/// macOS's own picker. It starts while the test window is shared, and ends that way.
+@MainActor func picking(_ app: NSRunningApplication, _ whole: [(Double, Double)]) async {
+    func shot(_ name: String) async -> Data? { await picture(name)?.representation(using: .png, properties: [:]) }
+    func open(_ name: String) async {
+        let button = "tell application \"System Events\" to tell (first process whose unix id is \(app.processIdentifier)) to click button \"Pick on screen…\" of window \"Window Presenter\""
+        run("/usr/bin/osascript", ["-e", "tell application \"System Events\" to set frontmost of (first process whose unix id is \(app.processIdentifier)) to true", "-e", button]).waitUntilExit()
+        await wait(1.5)
+        check("the picker opens \(name)", pickerIsOpen())
+    }
+    let second = NSWindow(contentRect: .init(x: 300, y: 300, width: 640, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
+    second.title = "Blue window"
+    second.isReleasedWhenClosed = false
+    second.backgroundColor = .init(srgbRed: 0, green: 0, blue: 1, alpha: 1)
+
+    await open("while sharing")
+    press(53, [])
+    await wait(1)
+    check("Esc closes it", !pickerIsOpen())
+    await sees("esc-in-the-picker-does-not-stop-sharing", "rbrbk", at: whole)
+    press(53, []) // stop
+    await wait(1)
+    let stopped = await picture("stopped-again").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
+
+    window.orderFrontRegardless() // another app may cover it
+    await open("while not sharing")
+    await point(at: window, click: false)
+    let pointing = await picture("pointing").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
+    check("pointing at a window does not show it yet", pointing == stopped, pointing ?? "no picture")
+    press(53, [])
+    await wait(1)
+    await open("again after Esc")
+    await point(at: window, click: true)
+    await sees("a-click-on-the-window-shows-it", "rbrbk", at: whole)
+
+    // Another desktop, if there is one: the shared window stays behind and goes on.
+    press(124, .maskControl)
+    await wait(2)
+    let away = !window.isOnActiveSpace
+    check("(went to another desktop: \(away))", true)
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    second.makeKeyAndOrderFront(nil)
+    await sees("shared-window-on-another-desktop", "rbrbk", at: whole)
+    let before = await shot("far-1")
+    await wait(0.5)
+    let after = await shot("far-2")
+    check("it is live from there", before != nil && before != after)
+    if away {
+        press(123, .maskControl)
+        await wait(2)
+    }
+    await open("before changing desktops")
+    if away {
+        press(124, .maskControl)
+        await wait(2)
+        check("the picker stays open on the other desktop", pickerIsOpen() && second.isOnActiveSpace)
+    }
+    await point(at: second, click: true)
+    check("a click closes it", !pickerIsOpen())
+    await sees("picked-on-another-desktop", "bbbbk", at: whole)
+
+    press(123, .maskControl)
+    await wait(2)
+    window.orderFrontRegardless()
+    await open("on the first desktop")
+    await point(at: window, click: false)
+    await sees("the-audience-does-not-see-the-picker", "bbbbkkk", at: whole + [(0.02, 0.04), (0.98, 0.04)]) // its bar is at the top
+    await point(at: window, click: true)
+    await sees("picking-switches-back", "rbrbk", at: whole)
+    second.close()
+}
+
+@MainActor func finish(_ app: NSRunningApplication) {
+    app.terminate()
+    print(failures == 0 ? "PASS" : "\(failures) FAILED")
+    exit(failures == 0 ? 0 : 1)
+}
+
 @MainActor func steps() async {
     let whole = [(0.2, 0.5), (0.8, 0.5), (0.2, 0.9), (0.8, 0.9), (0.02, 0.5)] // the last one is the black edge beside the picture
     await wait(1)
-    let app = run(presenter, ["--practice", "--show", "Test window"])
+    let app = await launch(["--practice", "--show", "Test window"])
     await wait(5)
     await sees("shown", "rbrbk", at: whole)
+    if CommandLine.arguments.contains("picker") {
+        await picking(app, whole)
+        finish(app)
+    }
     let front = "tell application \"System Events\" to set frontmost of (first process whose unix id is \(app.processIdentifier)) to true"
     run("/usr/bin/osascript", ["-e", front]).waitUntilExit()
     await wait(1)
@@ -118,26 +233,7 @@ func missionControl(_ open: Bool) async {
     await wait(2.5)
     await sees("present-now-shows-it", "rbrbk", at: whole)
 
-    press(53, []) // stop again, now pick the test window by pointing at it
-    window.orderFrontRegardless() // another app may cover it
-    await wait(1)
-    let point = "tell application \"System Events\" to tell (first process whose unix id is \(app.processIdentifier)) to click button \"Pick on screen…\" of window \"Window Presenter\""
-    let middle = CGPoint(x: window.frame.midX, y: NSScreen.screens[0].frame.maxY - window.frame.midY)
-    func mouse(_ type: CGEventType) { CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: middle, mouseButton: .left)!.post(tap: .cghidEventTap) }
-    run("/usr/bin/osascript", ["-e", point]).waitUntilExit()
-    await wait(1.5)
-    mouse(.mouseMoved)
-    await wait(1)
-    let pointing = await picture("pointing").map { i in String(whole.map { colour(i, $0.0, $0.1) }) }
-    check("pointing at a window does not show it yet", pointing == stopped, pointing ?? "no picture")
-    press(53, [])
-    await wait(1)
-    run("/usr/bin/osascript", ["-e", point]).waitUntilExit() // works only when Esc brought the app's window back
-    await wait(1.5)
-    mouse(.leftMouseDown)
-    mouse(.leftMouseUp)
-    await wait(2.5)
-    await sees("a-click-on-the-window-shows-it", "rbrbk", at: whole)
+    if onGitHub { check("(macOS's picker is not checked on GitHub)", true) } else { await picking(app, whole) }
     await missionControl(true)
     await sees("mission-control", "rbrbk", at: whole)
     await missionControl(false)
@@ -251,11 +347,9 @@ func missionControl(_ open: Bool) async {
     await wait(4.5)
     await sees("closed", "kkkkk", at: whole)
     app.terminate()
-    app.waitUntilExit()
-    await wait(2)
+    await wait(3)
     check("practice projector is gone after quitting", projector() == nil)
-    print(failures == 0 ? "PASS" : "\(failures) FAILED")
-    exit(failures == 0 ? 0 : 1)
+    finish(app)
 }
 
 MainActor.assumeIsolated {

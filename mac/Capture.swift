@@ -6,7 +6,8 @@ import ScreenCaptureKit
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let layers: [CALayer]
     var frozen = false
-    var onStop: (() -> Void)?
+    /// Tells whether the presenter ended it from macOS itself: its picker or the menu bar.
+    var onStop: ((_ byPresenter: Bool) -> Void)?
     private var stream: SCStream?
     private var size = CGSize.zero
 
@@ -91,7 +92,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         Task { @MainActor in
             guard stream === self.stream else { return }
             self.stream = nil
-            self.onStop?()
+            self.onStop?((error as? SCStreamError)?.code == .userStopped)
         }
     }
 
