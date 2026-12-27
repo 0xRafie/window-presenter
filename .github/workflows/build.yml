@@ -25,6 +25,10 @@ jobs:
         run: |
           dnf -y install --setopt=install_weak_deps=False dnf5-plugins tar rpm-build clippy rustfmt ffmpeg-free xorg-x11-server-Xvfb
           dnf -y builddep --setopt=install_weak_deps=False window-presenter.spec
+      # Keeps the compiled dependencies. Pinned, because its files end up in the released RPM.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: Build the RPM
         run: dev/build-rpm.sh
       - name: Upgrade from the Python version like a user would
