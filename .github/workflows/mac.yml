@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: mac/build.sh
+      - run: mac/build-dmg.sh mac/build/test.dmg
       - run: mac/dev/test.sh
       - if: always()
         uses: actions/upload-artifact@v7

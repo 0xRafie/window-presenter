@@ -5,7 +5,9 @@
 Show **a single window** on a projector or HDMI screen, like sharing one window in Teams or Zoom.
 Your other windows, notes and notifications stay on the laptop. For **Mac** and **Linux**.
 
-![Window Presenter while it shares one of two windows](docs/screenshot.png)
+| Mac | Linux |
+|---|---|
+| ![The Mac app while it shows one of four windows](mac/docs/screenshot.png) | ![The Linux app while it shares one of two windows](docs/screenshot.png) |
 
 Inspired by [Presenter Mode](https://github.com/benjones/presenterMode) for macOS by Ben Jones. Both apps are written
 from scratch: the Mac app in Swift, the Linux app in Rust with GTK4 and PipeWire.
@@ -14,11 +16,12 @@ from scratch: the Mac app in Swift, the Linux app in Rust with GTK4 and PipeWire
 
 ### Mac (Apple silicon, macOS 14 or later)
 
-1. Download [WindowPresenter-0.2.0-mac-arm64.zip](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.zip),
-   open it, and move **WindowPresenter** to Applications.
+1. Download [WindowPresenter-0.2.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.dmg),
+   open it, and drag **WindowPresenter** onto **Applications**.
 2. Open the app. macOS says it could not verify it, because it is not signed with a paid Apple developer account. Click
    **Done**, then go to System Settings → Privacy & Security and click **Open Anyway**.
-3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again.
+3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again. If macOS then asks whether the app
+   may bypass the private window picker, click **Allow**.
 
 ### Linux (Fedora 44)
 
@@ -85,4 +88,4 @@ docker run --rm -v "$PWD":/src -w /src window-presenter-test xvfb-run -a cargo t
 dev/start-gui-test.sh   # virtual GNOME with two screens; dev/gui-check.py then clicks through the whole app
 ```
 
-Pushing a `v*` tag makes GitHub Actions publish a release with the `.rpm` files and the Mac `.zip`.
+Pushing a `v*` tag makes GitHub Actions publish a release with the `.rpm` files and the Mac `.dmg`.

@@ -76,8 +76,8 @@ jobs:
       - run: mac/build.sh
       - name: Attach the app to the release
         run: |
-          zip="WindowPresenter-${GITHUB_REF_NAME#v}-mac-arm64.zip"
-          ditto -c -k --keepParent mac/build/WindowPresenter.app "$zip"
-          gh release upload "$GITHUB_REF_NAME" "$zip" --repo "$GITHUB_REPOSITORY"
+          dmg="WindowPresenter-${GITHUB_REF_NAME#v}-mac-arm64.dmg"
+          mac/build-dmg.sh "$dmg"
+          gh release upload "$GITHUB_REF_NAME" "$dmg" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

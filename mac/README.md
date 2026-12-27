@@ -5,15 +5,18 @@
 Shows **a single window** on a projector or HDMI screen. When you open Mission Control (four-finger swipe) to look
 for something, the audience keeps seeing the last picture of that window instead of your other windows.
 
+![The app while it shows one of four windows](docs/screenshot.png)
+
 ## Install
 
 For a Mac with Apple silicon and macOS 14 or later.
 
-1. Download [WindowPresenter-0.2.0-mac-arm64.zip](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.zip),
-   open it, and move **WindowPresenter** to Applications.
+1. Download [WindowPresenter-0.2.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.dmg),
+   open it, and drag **WindowPresenter** onto **Applications**.
 2. Open the app. macOS says it could not verify it, because it is not signed with a paid Apple developer account. Click
    **Done**, then go to System Settings → Privacy & Security and click **Open Anyway**.
-3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again.
+3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again. If macOS then asks whether the app
+   may bypass the private window picker, click **Allow**.
 
 ### Or build it yourself
 
