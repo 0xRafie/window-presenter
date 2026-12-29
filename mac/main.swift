@@ -198,6 +198,26 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         return minimized || app.flatMap(NSRunningApplication.init(processIdentifier:))?.isHidden == true
     }
 
+    /// False for a minimized window, one on a desktop or in a full-screen Space that is not open now, and one that lies
+    /// completely under another window.
+    private func isInSight(_ id: CGWindowID) -> Bool {
+        func bounds(_ window: [String: Any]) -> CGRect { (window["kCGWindowBounds"] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero }
+        guard let window = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+              window["kCGWindowIsOnscreen"] as? Bool == true else { return false }
+        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] ?? []
+        return !above.contains {
+            $0["kCGWindowLayer"] as? Int == 0 && $0["kCGWindowAlpha"] as? Double == 1
+                && $0["kCGWindowOwnerPID"] as? pid_t != ProcessInfo.processInfo.processIdentifier && bounds($0).contains(bounds(window))
+        }
+    }
+
+    /// Browsers stop drawing a window that nobody can see, unlike PowerPoint and Keynote.
+    private func isBrowser(_ app: pid_t?) -> Bool {
+        guard let id = app.flatMap(NSRunningApplication.init(processIdentifier:))?.bundleIdentifier else { return false }
+        return browsers.contains(id)
+    }
+    private lazy var browsers = Set(NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).compactMap { Bundle(url: $0)?.bundleIdentifier })
+
     private func name(_ window: SCWindow) -> String { "\(window.owningApplication?.applicationName ?? ""): \(window.title ?? "")" }
 
     /// Windows shown before come first, then slide shows, then the rest, and speaker notes last.
@@ -441,7 +461,13 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     /// Ten times a second while presenting: moves the green frame, and keeps a shared desktop to itself.
     private func look() {
         switch shown {
-        case .window(let id): outline.surround(id, projector: target)
+        case .window(let id):
+            outline.surround(id, projector: target)
+            let asleep = isBrowser(shownApp) && !isInSight(id)
+            if asleep != away {
+                away = asleep
+                update()
+            }
         case .screen(let id): outline.surround(screen: id)
         case nil: outline.orderOut(nil)
         case .desktop(let desktop):
@@ -696,6 +722,9 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         guard let shown else { return (.systemOrange, "That \(lostScreen ? "screen is gone" : "window was closed")", "The projector is black. Click another \(thing).") }
         if blackButton.state == .on { return (.systemOrange, "The projector is black", "Press Black again to go on with \(shownName).") }
         if freezeButton.state == .on { return (.systemOrange, "Frozen: \(shownName)", "The audience sees a still picture. Press Freeze again to go on.") }
+        if case .window = shown, away {
+            return (.systemOrange, "\(shownName) stands still", "A browser stops drawing a window that is covered or on another desktop. Drag it to the projector screen, and it goes on.")
+        }
         if target == practice?.displayID {
             let real = NSScreen.external.contains { $0.displayID != target }
             return (.systemBlue, "Trying it out: \(shownName)", real ? "Your projector is not used. Choose it in the menu on the left." : "No projector is connected, so nobody sees this.")

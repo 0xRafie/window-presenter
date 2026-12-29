@@ -60,6 +60,10 @@ the menu). It is only for trying things out. The Mac behaves as if a second scre
 themselves, not the Presenter View with your notes. If you choose the Presenter View yourself, the app first asks whether
 the audience may see your notes.
 
+**Canva, Google Slides and other slides in a browser:** a browser stops drawing a window that you cannot see, so slides in a
+full-screen window on another desktop stand still for the audience. Drag the window with the slides to the projector
+screen first, then start the slide show there and keep the Presenter View on your laptop.
+
 **From any app:** press `⌃⌥P` (Control-Option-P) and the window in front of you goes to the projector.
 
 ### The buttons
