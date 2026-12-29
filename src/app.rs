@@ -11,7 +11,7 @@ use gst::prelude::DeviceExt as _;
 use gtk::{gdk, gio, glib};
 
 use crate::Error;
-use crate::capture::{Source, list_devices};
+use crate::capture::{Devices, Source, device_names, list_devices};
 use crate::mirror::{MirrorView, mirror_window};
 use crate::portal::Picker;
 use crate::recorder::{Frame, Microphone, Recorder};
@@ -92,17 +92,53 @@ fn picture(paintable: &impl IsA<gdk::Paintable>, (width, height): (i32, i32)) ->
     overlay
 }
 
-/// Which screen the audience gets, or `None` for an ordinary window.
+/// What a screen is called. It keeps this when it is unplugged and comes back, unlike its `gdk::Monitor`.
+type Name = (String, String);
+
+fn name_of(screen: &gdk::Monitor) -> Option<Name> {
+    let model = screen.model().unwrap_or_default();
+    Some((screen.connector()?.into(), model.into()))
+}
+
+/// The projector that went away, or one that was never there before. Not the presenter's own screen, which may come
+/// back first when both hang on one dock. `None` in `screens` has no name yet.
+fn returning<T: PartialEq>(
+    screens: &[Option<T>],
+    projector: &T,
+    known: &[T],
+    external: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    let find = |wanted: &dyn Fn(&T) -> bool| {
+        let mut names = screens.iter();
+        names.position(|name| name.as_ref().is_some_and(wanted))
+    };
+    find(&|name| name == projector)
+        .or_else(|| find(&|name| external(name) && !known.contains(name)))
+}
+
+/// Which screen the audience gets, or `None` for an ordinary window. `chosen` was picked by hand, and `own` has the
+/// control window on it.
 fn default_screen<T: PartialEq>(
     screens: &[T],
     chosen: Option<&T>,
+    own: Option<&T>,
     external: impl Fn(&T) -> bool,
 ) -> Option<usize> {
     let still_there = chosen.and_then(|chosen| screens.iter().position(|s| s == chosen));
     if still_there.is_some() || screens.len() < 2 {
         return still_there; // never cover the presenter's only screen by default
     }
-    screens.iter().position(external)
+    let mut others: Vec<usize> = (0..screens.len())
+        .filter(|&index| external(&screens[index]))
+        .collect();
+    if others.len() > 1 {
+        others.retain(|&index| Some(&screens[index]) != own);
+    }
+    // With several left, any choice could be the wrong one, so the presenter makes it.
+    match others[..] {
+        [only] => Some(only),
+        _ => None,
+    }
 }
 
 /// Something to show: live preview, editable name, its number key, remove button.
@@ -153,6 +189,33 @@ impl Card {
             .child(&frame)
             .tooltip_text("Click to show this to the audience")
             .build();
+        // The label alone would start renaming at the first click. A card is only chosen once no second click can
+        // follow: during a presentation, renaming a private window must not show it.
+        let single = Rc::new(Cell::new(false));
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        click.connect_pressed(glib::clone!(
+            #[strong]
+            single,
+            #[weak]
+            name,
+            move |click, presses, _, _| {
+                single.set(presses == 1 && !name.is_editing());
+                if single.get() {
+                    click.set_state(gtk::EventSequenceState::Claimed);
+                }
+            }
+        ));
+        click.connect_stopped(glib::clone!(
+            #[weak]
+            child,
+            move |_| {
+                if single.take() {
+                    child.activate();
+                }
+            }
+        ));
+        name.add_controller(click);
         Self {
             source: source.clone(),
             kind,
@@ -178,11 +241,19 @@ pub struct Control {
     /// Picked while nothing is shared. The audience sees it after "Present now".
     chosen: RefCell<Option<Source>>,
     mirror: RefCell<Option<Mirror>>,
+    /// Shown as soon as it has a new picture.
+    coming: RefCell<Option<(Source, glib::JoinHandle<()>)>>,
+    /// The desktop's dialog is open. A second one at the same time can lose the choice.
+    picking: Cell<bool>,
     recorder: RefCell<Option<Rc<Recorder>>>,
     /// When Present now or Stop was last clicked.
     switched: Cell<Option<Instant>>,
-    /// The projector went away while it was in use, so the next one takes over.
-    dropped: Cell<bool>,
+    /// The projector that went away while it was in use.
+    dropped: RefCell<Option<Name>>,
+    /// Every screen that was ever connected.
+    known: RefCell<Vec<Name>>,
+    /// The presenter picked the screen, so another one that is plugged in changes nothing.
+    by_hand: Cell<bool>,
     /// The window waits for the recording to be finished.
     closing: Cell<bool>,
     cards: RefCell<Vec<Card>>,
@@ -234,9 +305,13 @@ impl Control {
             view: MirrorView::new(),
             chosen: RefCell::default(),
             mirror: RefCell::default(),
+            coming: RefCell::default(),
+            picking: Cell::default(),
             recorder: RefCell::default(),
             switched: Cell::default(),
-            dropped: Cell::default(),
+            dropped: RefCell::default(),
+            known: RefCell::default(),
+            by_hand: Cell::default(),
             closing: Cell::default(),
             cards: RefCell::default(),
             microphones: RefCell::default(),
@@ -313,9 +388,53 @@ impl Control {
         control.monitors.connect_items_changed(glib::clone!(
             #[weak]
             control,
-            move |_, _, _, _| control.refresh_screens()
+            move |monitors, position, _, added| {
+                // The name of a new screen arrives a moment after the screen.
+                let new = monitors.iter::<gdk::Monitor>().flatten();
+                for screen in new.skip(position as usize).take(added as usize) {
+                    for detail in ["connector", "model"] {
+                        let refresh = glib::clone!(
+                            #[weak]
+                            control,
+                            move |_: &gdk::Monitor, _: &glib::ParamSpec| control.refresh_screens()
+                        );
+                        screen.connect_notify_local(Some(detail), refresh);
+                    }
+                }
+                control.refresh_screens();
+            }
         ));
-        control.refresh_devices();
+        // Only now it is known which screen is the presenter's own.
+        control.window.connect_map(glib::clone!(
+            #[weak]
+            control,
+            move |window| {
+                let Some(surface) = window.surface() else {
+                    return;
+                };
+                let first = Cell::new(true);
+                surface.connect_enter_monitor(glib::clone!(
+                    #[weak]
+                    control,
+                    move |_, _| {
+                        if first.replace(false) {
+                            control.refresh_screens();
+                        }
+                    }
+                ));
+            }
+        ));
+        // Once the window is there: looking for devices would hold it up.
+        control.window.add_tick_callback(glib::clone!(
+            #[weak]
+            control,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |_, _| {
+                glib::idle_add_local_once(move || control.refresh_devices());
+                glib::ControlFlow::Break
+            }
+        ));
         control.refresh_screens();
         control.refresh_state();
         control.window.connect_close_request(glib::clone!(
@@ -452,7 +571,8 @@ impl Control {
             #[weak(rename_to = control)]
             self,
             move |_| {
-                control.dropped.set(false);
+                control.dropped.take();
+                control.by_hand.set(true);
                 control.place_mirror();
                 control.refresh_state();
             }
@@ -596,7 +716,10 @@ impl Control {
         while let Some(child) = self.devices.first_child() {
             self.devices.remove(&child);
         }
-        let cameras = list_devices("Video/Source");
+        let Devices {
+            cameras,
+            microphones,
+        } = list_devices();
         if cameras.is_empty() {
             let none = gtk::Label::builder()
                 .label("None found")
@@ -605,22 +728,21 @@ impl Control {
                 .build();
             self.devices.append(&none);
         }
-        for camera in cameras {
-            let button = gtk::Button::with_label(&camera.display_name());
+        for (camera, name) in cameras.iter().cloned().zip(device_names(&cameras)) {
+            let button = gtk::Button::with_label(&name);
             if let Some(label) = button.child().and_downcast::<gtk::Label>() {
                 label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             }
             button.connect_clicked(glib::clone!(
                 #[weak(rename_to = control)]
                 self,
-                move |_| control.add_camera(&camera)
+                move |_| control.add_camera(&camera, &name)
             ));
             self.devices.append(&button);
         }
-        let microphones = list_devices("Audio/Source");
-        let mut names: Vec<_> = microphones
+        let mut names: Vec<_> = device_names(&microphones)
             .iter()
-            .map(|m| short(&m.display_name()))
+            .map(|name| short(name))
             .collect();
         names.push("No microphone".to_owned());
         self.microphones.replace(microphones);
@@ -631,11 +753,12 @@ impl Control {
     fn refresh_screens(&self) {
         let chosen = self.screen();
         let screens: Vec<gdk::Monitor> = self.monitors.iter().flatten().collect();
-        let external = |screen: &gdk::Monitor| is_external(&screen.connector().unwrap_or_default());
+        let external =
+            |screen: &gdk::Monitor| screen.connector().is_some_and(|name| is_external(&name));
         let mut names: Vec<_> = screens
             .iter()
             .map(|screen| {
-                if !external(screen) {
+                if screen.connector().is_some() && !external(screen) {
                     return "This laptop".to_owned();
                 }
                 let model = screen.model().filter(|model| !model.is_empty());
@@ -649,14 +772,44 @@ impl Control {
             .collect();
         names.push("Try without a projector".to_owned());
         let in_a_window = screens.len();
-        // Trying it out must not turn into the real thing just because a projector is plugged in.
-        let trying = self.mirror.borrow().is_some() && chosen.is_none() && !self.dropped.get();
-        let selected = match default_screen(&screens, chosen.as_ref(), external) {
-            Some(screen) if !trying => screen,
-            _ => in_a_window,
+        let sharing = self.mirror.borrow().is_some();
+        let found: Vec<Option<Name>> = screens.iter().map(name_of).collect();
+        let position = |chosen: &gdk::Monitor| screens.iter().position(|screen| screen == chosen);
+        let there = chosen.as_ref().and_then(position);
+        if there.is_none() {
+            self.by_hand.set(false);
+        }
+        let selected = if sharing {
+            let gone = chosen.as_ref().filter(|_| there.is_none());
+            if let Some(name) = gone.and_then(name_of) {
+                self.dropped.replace(Some(name));
+            }
+            // Another screen could be the presenter's own, so this waits for the projector. Without one, trying it
+            // out must not turn into the real thing just because a projector is plugged in.
+            there.or_else(|| {
+                let dropped = self.dropped.borrow();
+                let known = self.known.borrow();
+                returning(&found, dropped.as_ref()?, &known, |name| {
+                    is_external(&name.0)
+                })
+            })
+        } else {
+            let own = self.window.surface();
+            let own = own.and_then(|own| own.display().monitor_at_surface(&own));
+            let chosen = chosen.filter(|_| self.by_hand.get());
+            default_screen(&screens, chosen.as_ref(), own.as_ref(), external)
         };
-        self.dropped
-            .set(selected == in_a_window && (chosen.is_some() || self.dropped.get()));
+        if selected.is_some() {
+            self.dropped.take();
+        }
+        let mut known = self.known.borrow_mut();
+        for name in found.into_iter().flatten() {
+            if !known.contains(&name) {
+                known.push(name);
+            }
+        }
+        drop(known);
+        let selected = selected.unwrap_or(in_a_window);
         self.screens.replace(screens);
 
         // A new list briefly selects its first entry, often the laptop itself.
@@ -681,22 +834,35 @@ impl Control {
     // --- sources ----------------------------------------------------------
 
     fn pick(self: &Rc<Self>, kind: Kind) {
+        if self.picking.replace(true) {
+            return;
+        }
         let control = self.clone();
         glib::spawn_future_local(async move {
             let picker = match kind {
                 Kind::Screen => &control.whole_screens,
                 _ => &control.windows,
             };
-            let add = |source: &Source| control.add_source(source, kind);
-            if let Err(error) = picker.share(&control.window, add).await {
+            let choosing = Cell::new(true);
+            let add = |source: &Source| {
+                choosing.set(false);
+                control.picking.set(false);
+                control.add_source(source, kind);
+            };
+            let shared = picker.share(&control.window, add).await;
+            // This is long after a choice, and by then another dialog can be open.
+            if choosing.get() {
+                control.picking.set(false);
+            }
+            if let Err(error) = shared {
                 control.show_error(&error.to_string());
             }
         });
     }
 
-    fn add_camera(self: &Rc<Self>, camera: &gst::Device) {
+    fn add_camera(self: &Rc<Self>, camera: &gst::Device, name: &str) {
         let element = camera.create_element(None).map_err(Error::from);
-        match element.and_then(|element| Source::new(&camera.display_name(), element, None)) {
+        match element.and_then(|element| Source::new(name, element, None)) {
             Ok(source) => self.add_source(&source, Kind::Camera),
             Err(error) => self.show_error(&error.to_string()),
         }
@@ -716,8 +882,8 @@ impl Control {
             self,
             move |_| control.refresh_state()
         ));
-        // What the audience is watching stays until the presenter clicks another card.
-        if self.view.source().is_none() {
+        // The audience only sees something new when the presenter clicks a card.
+        if self.mirror.borrow().is_none() {
             self.choose(source);
         } else {
             self.refresh_state();
@@ -725,6 +891,9 @@ impl Control {
     }
 
     fn on_source_ended(&self, source: &Source) {
+        if let Some(problem) = source.problem() {
+            self.show_error(&problem);
+        }
         let position = self
             .cards
             .borrow()
@@ -735,6 +904,14 @@ impl Control {
             .borrow_mut()
             .remove(position.expect("every source has a card"));
         self.flow.remove(&card.child);
+        if self
+            .coming
+            .borrow()
+            .as_ref()
+            .is_some_and(|(coming, _)| coming == source)
+        {
+            self.forget_coming();
+        }
         if self.view.source().as_ref() == Some(source) {
             self.freeze.set_active(false);
             self.view.show_source(None);
@@ -783,6 +960,37 @@ impl Control {
     }
 
     fn present_source(self: &Rc<Self>, source: &Source) {
+        let is_coming = |coming: &(Source, _)| coming.0 == *source;
+        if self.coming.borrow().as_ref().is_some_and(is_coming) {
+            return; // the second half of a double click
+        }
+        self.forget_coming();
+        source.set_live(true);
+        if source.is_fresh() {
+            return self.show(source);
+        }
+        // Its last picture may be old, and hold something that the window no longer shows.
+        let show = glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = control)]
+            self,
+            #[strong]
+            source,
+            async move {
+                source.next_picture().await;
+                control.coming.take();
+                control.show(&source);
+            }
+        ));
+        self.coming.replace(Some((source.clone(), show)));
+    }
+
+    fn forget_coming(&self) {
+        if let Some((_, show)) = self.coming.take() {
+            show.abort();
+        }
+    }
+
+    fn show(self: &Rc<Self>, source: &Source) {
         self.freeze.set_active(false);
         self.view.show_source(Some(source));
         self.open_mirror();
@@ -794,6 +1002,8 @@ impl Control {
         let chosen = self.chosen.borrow();
         let sharing = self.mirror.borrow().is_some();
         let cards = self.cards.borrow();
+        let coming = self.coming.borrow();
+        let coming = coming.as_ref().map(|(source, _)| source);
         self.stack
             .set_visible_child_name(if cards.is_empty() { "empty" } else { "sources" });
         for (index, card) in cards.iter().enumerate() {
@@ -809,6 +1019,9 @@ impl Control {
                 &["source"]
             };
             card.frame.set_css_classes(look);
+            // Each live window is copied again for every change in it, so the others rest during a presentation.
+            let needed = [shown.as_ref(), coming].contains(&Some(&card.source));
+            card.source.set_live(!sharing || needed);
         }
         let live = shown.is_some();
         self.freeze.set_sensitive(live);
@@ -863,7 +1076,7 @@ impl Control {
                 "Nothing to show".to_owned(),
                 "It was closed or removed, so the projector is black. Click another card.",
             ),
-            _ if self.screen().is_none() && self.dropped.get() => (
+            _ if self.screen().is_none() && self.dropped.borrow().is_some() => (
                 "attention",
                 "The projector is disconnected".to_owned(),
                 "The picture returns when you connect it.",
@@ -898,6 +1111,7 @@ impl Control {
             return;
         }
         let window = mirror_window(&self.view);
+        window.set_application(Some(&self.app));
         self.add_shortcuts(&window);
         window.connect_close_request(glib::clone!(
             #[weak(rename_to = control)]
@@ -909,17 +1123,22 @@ impl Control {
                 glib::Propagation::Proceed
             }
         ));
-        let inhibitor = self.app.inhibit(
-            Some(&self.window),
-            gtk::ApplicationInhibitFlags::IDLE,
-            Some("Presenting a window"),
-        );
         self.mirror.replace(Some(Mirror {
             window: window.clone(),
-            inhibitor,
+            inhibitor: 0,
         }));
         self.place_mirror();
         window.present();
+        // For this window: GNOME forgets about it once the window is covered, as the control window often is. The
+        // screen would then lock, and that ends all sharing.
+        let inhibitor = self.app.inhibit(
+            Some(&window),
+            gtk::ApplicationInhibitFlags::IDLE,
+            Some("Presenting a window"),
+        );
+        if let Some(mirror) = &mut *self.mirror.borrow_mut() {
+            mirror.inhibitor = inhibitor;
+        }
     }
 
     /// Closes the projector view. The last card stays chosen, so Present now starts again.
@@ -927,6 +1146,8 @@ impl Control {
         let Some(mirror) = self.mirror.take() else {
             return;
         };
+        self.forget_coming();
+        self.dropped.take();
         self.record.set_active(false);
         self.app.uninhibit(mirror.inhibitor);
         mirror.window.set_child(gtk::Widget::NONE);
@@ -938,8 +1159,13 @@ impl Control {
         self.refresh_state();
     }
 
-    /// Other desktops, and a GNOME that has not restarted since the install, answer with an error. Presenting works anyway.
+    /// Once: whoever switches it off later wants it off. Other desktops, and a GNOME that has not restarted
+    /// since the install, refuse. Presenting works anyway, and the next start tries again.
     fn enable_extension(&self) {
+        let done = glib::user_state_dir().join("window-presenter/extension-enabled");
+        if done.exists() {
+            return;
+        }
         if let Some(session) = self.app.dbus_connection() {
             session.call(
                 Some("org.gnome.Shell.Extensions"),
@@ -951,7 +1177,12 @@ impl Control {
                 gio::DBusCallFlags::NONE,
                 -1,
                 gio::Cancellable::NONE,
-                |_| (),
+                move |answer| {
+                    if answer.is_ok_and(|answer| answer.get() == Some((true,))) {
+                        let _ = done.parent().map(std::fs::create_dir_all);
+                        let _ = std::fs::write(&done, "");
+                    }
+                },
             );
         }
     }
@@ -1055,7 +1286,10 @@ impl Control {
                 ));
                 self.toasts.add_toast(toast);
             }
-            Err(error) => self.show_error(&format!("Recording problem: {error}")),
+            Err(error) => {
+                self.show_error(&format!("Recording problem: {error}"));
+                self.closing.set(false); // or nobody would see that
+            }
         }
         if self.closing.get() {
             self.window.close();
@@ -1112,16 +1346,38 @@ mod tests {
 
     #[test]
     fn the_projector_is_the_default_screen() {
-        let pick = |screens: &[&str], chosen| default_screen(screens, chosen, |s| is_external(s));
-        assert_eq!(pick(&["eDP-1", "HDMI-1"], None), Some(1));
-        assert_eq!(pick(&["DP-1", "HDMI-1"], None), Some(0));
-        assert_eq!(pick(&["HDMI-1", "eDP-1", "DP-1"], Some(&"DP-1")), Some(2));
-        assert_eq!(pick(&["HDMI-1", "eDP-1"], Some(&"DP-1")), Some(0));
+        let pick = |screens: &[&str], chosen, own| {
+            default_screen(screens, chosen, own, |s| is_external(s))
+        };
+        assert_eq!(pick(&["eDP-1", "HDMI-1"], None, None), Some(1));
+        assert_eq!(pick(&["eDP-1", "HDMI-1"], None, Some(&"HDMI-1")), Some(1));
+        let three = ["HDMI-1", "eDP-1", "DP-1"];
+        assert_eq!(pick(&three, Some(&"DP-1"), None), Some(2));
+        assert_eq!(pick(&["HDMI-1", "eDP-1"], Some(&"DP-1"), None), Some(0));
+        // A desk monitor and a projector: only the control window tells which is which.
+        assert_eq!(pick(&three, None, None), None);
+        assert_eq!(pick(&three, None, Some(&"eDP-1")), None);
+        assert_eq!(pick(&three, None, Some(&"HDMI-1")), Some(2));
+        assert_eq!(pick(&["DP-1", "HDMI-1"], None, Some(&"DP-1")), Some(1));
+    }
+
+    #[test]
+    fn the_projector_comes_back_but_no_other_screen_takes_its_place() {
+        let back = |screens: &[Option<&'static str>]| {
+            let known = ["eDP-1", "DP-1", "HDMI-1"];
+            returning(screens, &"HDMI-1", &known, |s| is_external(s))
+        };
+        assert_eq!(back(&[Some("eDP-1")]), None);
+        assert_eq!(back(&[Some("eDP-1"), None]), None);
+        assert_eq!(back(&[Some("eDP-1"), Some("DP-1")]), None);
+        assert_eq!(back(&[Some("DP-1"), Some("HDMI-1")]), Some(1));
+        assert_eq!(back(&[Some("eDP-1"), Some("DP-2")]), Some(1));
     }
 
     #[test]
     fn the_only_screen_is_never_covered_by_default() {
-        let pick = |screens: &[&str], chosen| default_screen(screens, chosen, |s| is_external(s));
+        let pick =
+            |screens: &[&str], chosen| default_screen(screens, chosen, None, |s| is_external(s));
         assert_eq!(pick(&["eDP-1"], None), None);
         assert_eq!(pick(&["HDMI-1"], None), None);
         assert_eq!(pick(&["eDP-1", "LVDS-1"], None), None);

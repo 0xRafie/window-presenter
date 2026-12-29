@@ -86,6 +86,10 @@ three-finger swipe) to look for something: on GNOME the projector keeps showing 
 - Wayland does not let apps list windows. You pick them one at a time in the desktop's own dialog, and they are
   named "Window 1" and so on (double-click a name to change it).
 - Do not minimize the window you are showing, because its picture may stop updating.
+- On GNOME the mouse pointer only moves on the projector when the window itself changes too, so pointing at a still
+  slide does not show. Use the laser pointer of the slide show instead.
+- If you move a window to a larger screen, add it again. GNOME keeps the size of the screen it was on, and cuts off
+  the rest.
 
 ## Development
 

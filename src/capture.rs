@@ -1,11 +1,14 @@
 //! Live sources: windows from the desktop portal, and cameras.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::io::Write as _;
 use std::sync::OnceLock;
+use std::time::Duration;
 
+use futures_util::future::abortable;
 use gst::prelude::*;
 use gst_video::VideoCropMeta;
+use gtk::prelude::PaintableExt;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 
@@ -22,6 +25,14 @@ mod imp {
         name: RefCell<String>,
         pub sink: OnceCell<gst::Element>,
         pub running: RefCell<Option<Running>>,
+        /// Why it ended, unless that was on purpose.
+        pub problem: RefCell<Option<String>>,
+        /// No new frames are asked for.
+        pub resting: Cell<bool>,
+        /// It rested, and no new picture has come since.
+        pub stale: Cell<bool>,
+        /// The pipeline runs. Until then, another thread sets the states of its elements.
+        pub started: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -47,6 +58,7 @@ glib::wrapper! {
 /// Everything a source gives back when it stops.
 pub struct Running {
     pipeline: gst::Pipeline,
+    element: gst::Element,
     _watch: gst::bus::BusWatchGuard,
     _share: Option<Share>,
 }
@@ -84,7 +96,7 @@ impl Source {
         sink.set_property("sync", false);
 
         let chain = [
-            element,
+            element.clone(),
             queue,
             make("glupload")?,
             make("glcolorconvert")?,
@@ -96,6 +108,8 @@ impl Source {
             sink.clone(),
         ];
         let pipeline = gst::Pipeline::new();
+        // Pictures are shown when they come. With a clock, a source that rested would wait for a wrong time.
+        pipeline.use_clock(None::<&gst::Clock>);
         pipeline.add_many(&chain)?;
         for pair in chain.windows(2) {
             pair[0]
@@ -113,6 +127,14 @@ impl Source {
             move |_, message| {
                 match message.view() {
                     gst::MessageView::Eos(_) => source.stop(),
+                    gst::MessageView::StateChanged(change)
+                        if change.current() == gst::State::Playing
+                            && message.src().is_some_and(|src| src.is::<gst::Pipeline>()) =>
+                    {
+                        if !source.imp().started.replace(true) && source.imp().resting.get() {
+                            source.apply_rest();
+                        }
+                    }
                     gst::MessageView::Error(error) => {
                         let debug = error.debug().unwrap_or_default();
                         // Not println, which would end the app once its terminal is closed.
@@ -122,6 +144,8 @@ impl Source {
                             source.name(),
                             error.error()
                         );
+                        let problem = format!("{} stopped: {}", source.name(), error.error());
+                        source.imp().problem.replace(Some(problem));
                         source.stop();
                     }
                     _ => {}
@@ -129,13 +153,24 @@ impl Source {
                 glib::ControlFlow::Continue
             }
         ))?;
-        // If this fails, the reason arrives as an error message on the bus.
-        let _ = pipeline.set_state(gst::State::Playing);
+        // Starting waits for the camera or the desktop, and must not hold up what the audience sees. The sink
+        // needs this thread for its first step. If starting fails, the reason arrives on the bus.
+        let _ = sink.set_state(gst::State::Ready);
+        pipeline.call_async(|pipeline| {
+            let _ = pipeline.set_state(gst::State::Playing);
+        });
         let running = Running {
             pipeline,
+            element,
             _watch: watch,
             _share: share,
         };
+        let picture: gdk::Paintable = sink.property("paintable");
+        picture.connect_invalidate_contents(glib::clone!(
+            #[weak]
+            source,
+            move |_| source.imp().stale.set(false)
+        ));
         source.imp().sink.set(sink).expect("set only here");
         source.imp().running.replace(Some(running));
         Ok(source)
@@ -153,12 +188,57 @@ impl Source {
         self.sink().property("last-sample")
     }
 
+    /// Asks the desktop for new frames, or tells it not to make any. The last picture stays.
+    pub fn set_live(&self, live: bool) {
+        let state = self.imp();
+        if state.resting.replace(!live) != live {
+            return;
+        }
+        state.stale.set(true);
+        if state.started.get() {
+            self.apply_rest();
+        }
+    }
+
+    fn apply_rest(&self) {
+        if let Some(Running { element, .. }) = &*self.imp().running.borrow() {
+            // Only the element: a pipeline that pauses would keep a frame and show it again later.
+            let _ = element.set_state(if self.imp().resting.get() {
+                gst::State::Paused
+            } else {
+                gst::State::Playing
+            });
+        }
+    }
+
+    /// Whether its picture is not from before it rested.
+    pub fn is_fresh(&self) -> bool {
+        !self.imp().stale.get()
+    }
+
+    /// Waits for a new picture, but not for long: some windows send none until they change.
+    pub async fn next_picture(&self) {
+        let (wait, arrived) = abortable(glib::timeout_future(Duration::from_millis(500)));
+        let changes = glib::SignalGroup::new::<gdk::Paintable>();
+        changes.connect_local("invalidate-contents", false, move |_| {
+            arrived.abort();
+            None
+        });
+        changes.set_target(Some(&self.paintable()));
+        let _ = wait.await;
+        self.imp().stale.set(false);
+    }
+
     pub fn stop(&self) {
         let running = self.imp().running.take();
         if running.is_some() {
             drop(running);
             self.emit_by_name::<()>("ended", &[]);
         }
+    }
+
+    pub fn problem(&self) -> Option<String> {
+        self.imp().problem.borrow().clone()
     }
 
     pub fn connect_ended(&self, run: impl Fn(&Self) + 'static) {
@@ -213,46 +293,92 @@ fn crop_to_window(caps: &gst::Caps, buffer: &gst::BufferRef, crop: &gst::Element
     }
 }
 
-/// Cameras ("Video/Source") or microphones ("Audio/Source").
-pub fn list_devices(device_class: &str) -> Vec<gst::Device> {
+pub struct Devices {
+    pub cameras: Vec<gst::Device>,
+    pub microphones: Vec<gst::Device>,
+}
+
+/// Looks at everything that is connected, which can take a while.
+pub fn list_devices() -> Devices {
     let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some(device_class), None);
+    let kinds = ["Video/Source", "Audio/Source"];
+    for kind in kinds {
+        monitor.add_filter(Some(kind), None);
+    }
     let _ = monitor.start(); // without device providers the list is just empty
     let devices = monitor.devices();
     monitor.stop();
-    let mut found: Vec<gst::Device> = Vec::new();
-    for device in devices {
-        let class = device
-            .properties()
-            .and_then(|p| p.get::<String>("device.class").ok());
-        if class.as_deref() == Some("monitor") {
-            continue; // speaker loopback, not a microphone
+    let [cameras, microphones] = kinds.map(|kind| {
+        let mut found: Vec<gst::Device> = Vec::new();
+        for device in devices.iter().filter(|device| device.has_classes(kind)) {
+            if can_record(device) && !found.iter().any(|other| is_same(other, device)) {
+                found.push(device.clone());
+            }
         }
-        if !device
-            .create_element(None)
-            .is_ok_and(|element| !element.src_pads().is_empty())
-        {
-            continue; // some virtual devices are outputs in disguise
-        }
-        if found
-            .iter()
-            .all(|other| other.display_name() != device.display_name())
-        {
-            found.push(device);
-        }
+        found
+    });
+    Devices {
+        cameras,
+        microphones,
     }
-    found
+}
+
+fn can_record(device: &gst::Device) -> bool {
+    let class = device
+        .properties()
+        .and_then(|p| p.get::<String>("device.class").ok());
+    if class.as_deref() == Some("monitor") {
+        return false; // speaker loopback, not a microphone
+    }
+    // Some virtual devices are outputs in disguise.
+    device
+        .create_element(None)
+        .is_ok_and(|element| !element.src_pads().is_empty())
+}
+
+/// One camera can be found in two ways, and two equal cameras share a display name. Only PipeWire tells those apart.
+fn is_same(one: &gst::Device, other: &gst::Device) -> bool {
+    let node = |device: &gst::Device| device.properties()?.get::<String>("node.name").ok();
+    match (node(one), node(other)) {
+        (Some(one), Some(other)) => one == other,
+        _ => one.display_name() == other.display_name(),
+    }
+}
+
+/// What to call each device: equal names get a number.
+pub fn device_names(devices: &[gst::Device]) -> Vec<String> {
+    number_equal(devices.iter().map(|device| device.display_name().into()))
+}
+
+fn number_equal(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut plain: Vec<String> = Vec::new();
+    names
+        .map(|name| {
+            let before = plain.iter().filter(|other| **other == name).count();
+            plain.push(name.clone());
+            match before {
+                0 => name,
+                _ => format!("{name} ({})", before + 1),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use gtk::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn equal_devices_get_a_number() {
+        let names = ["Cam", "Mic", "Cam", "Cam"].map(str::to_owned);
+        let numbered = number_equal(names.into_iter());
+        assert_eq!(numbered, ["Cam", "Mic", "Cam (2)", "Cam (3)"]);
+    }
 
     const RED: [u8; 3] = [255, 0, 0];
     const BLUE: [u8; 3] = [0, 0, 255];

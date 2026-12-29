@@ -1,6 +1,8 @@
 //! What the audience sees.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -190,9 +192,7 @@ pub fn mirror_window(view: &MirrorView) -> gtk::Window {
         .default_height(540)
         .child(view)
         .build();
-    window.connect_fullscreened_notify(|window| {
-        window.set_cursor_from_name(window.is_fullscreen().then_some("none"));
-    });
+    hide_resting_cursor(&window);
     let click = gtk::GestureClick::new();
     click.connect_pressed(glib::clone!(
         #[weak]
@@ -209,6 +209,44 @@ pub fn mirror_window(view: &MirrorView) -> gtk::Window {
     ));
     window.add_controller(click);
     window
+}
+
+/// The arrow only disappears once it rests, so that a presenter who strays onto the projector sees where it is.
+fn hide_resting_cursor(window: &gtk::Window) {
+    let resting: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let place = Cell::new((-1.0, -1.0));
+    let motion = gtk::EventControllerMotion::new();
+    let moved = Rc::new(glib::clone!(
+        #[weak]
+        window,
+        move |x: f64, y: f64| {
+            if place.replace((x, y)) == (x, y) {
+                return; // GTK also reports a still pointer when the picture under it changes
+            }
+            window.set_cursor(None);
+            if let Some(timer) = resting.take() {
+                timer.remove();
+            }
+            let hide = glib::clone!(
+                #[strong]
+                resting,
+                #[weak]
+                window,
+                move || {
+                    resting.take();
+                    if window.is_fullscreen() {
+                        window.set_cursor_from_name(Some("none"));
+                    }
+                }
+            );
+            let timer = glib::timeout_add_local_once(Duration::from_secs(2), hide);
+            resting.replace(Some(timer));
+        }
+    ));
+    let entered = moved.clone();
+    motion.connect_enter(move |_, x, y| entered(x, y));
+    motion.connect_motion(move |_, x, y| moved(x, y));
+    window.add_controller(motion);
 }
 
 #[cfg(test)]
