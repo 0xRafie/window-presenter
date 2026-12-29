@@ -92,7 +92,32 @@ fn picture(paintable: &impl IsA<gdk::Paintable>, (width, height): (i32, i32)) ->
     overlay
 }
 
-/// Which screen the audience gets, or `None` for an ordinary window. `own` has the control window on it.
+/// What a screen is called. It keeps this when it is unplugged and comes back, unlike its `gdk::Monitor`.
+type Name = (String, String);
+
+fn name_of(screen: &gdk::Monitor) -> Option<Name> {
+    let model = screen.model().unwrap_or_default();
+    Some((screen.connector()?.into(), model.into()))
+}
+
+/// The projector that went away, or one that was never there before. Not the presenter's own screen, which may come
+/// back first when both hang on one dock. `None` in `screens` has no name yet.
+fn returning<T: PartialEq>(
+    screens: &[Option<T>],
+    projector: &T,
+    known: &[T],
+    external: impl Fn(&T) -> bool,
+) -> Option<usize> {
+    let find = |wanted: &dyn Fn(&T) -> bool| {
+        let mut names = screens.iter();
+        names.position(|name| name.as_ref().is_some_and(wanted))
+    };
+    find(&|name| name == projector)
+        .or_else(|| find(&|name| external(name) && !known.contains(name)))
+}
+
+/// Which screen the audience gets, or `None` for an ordinary window. `chosen` was picked by hand, and `own` has the
+/// control window on it.
 fn default_screen<T: PartialEq>(
     screens: &[T],
     chosen: Option<&T>,
@@ -164,17 +189,28 @@ impl Card {
             .child(&frame)
             .tooltip_text("Click to show this to the audience")
             .build();
-        // The label alone would start renaming at the first click.
+        // The label alone would start renaming at the first click. A card is only chosen once no second click can
+        // follow: during a presentation, renaming a private window must not show it.
+        let single = Rc::new(Cell::new(false));
         let click = gtk::GestureClick::new();
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         click.connect_pressed(glib::clone!(
-            #[weak]
-            child,
+            #[strong]
+            single,
             #[weak]
             name,
             move |click, presses, _, _| {
-                if presses == 1 && !name.is_editing() {
+                single.set(presses == 1 && !name.is_editing());
+                if single.get() {
                     click.set_state(gtk::EventSequenceState::Claimed);
+                }
+            }
+        ));
+        click.connect_stopped(glib::clone!(
+            #[weak]
+            child,
+            move |_| {
+                if single.take() {
                     child.activate();
                 }
             }
@@ -212,8 +248,12 @@ pub struct Control {
     recorder: RefCell<Option<Rc<Recorder>>>,
     /// When Present now or Stop was last clicked.
     switched: Cell<Option<Instant>>,
-    /// The projector went away while it was in use. These screens were left, and the next new one takes over.
-    dropped: RefCell<Option<Vec<gdk::Monitor>>>,
+    /// The projector that went away while it was in use.
+    dropped: RefCell<Option<Name>>,
+    /// Every screen that was ever connected.
+    known: RefCell<Vec<Name>>,
+    /// The presenter picked the screen, so another one that is plugged in changes nothing.
+    by_hand: Cell<bool>,
     /// The window waits for the recording to be finished.
     closing: Cell<bool>,
     cards: RefCell<Vec<Card>>,
@@ -270,6 +310,8 @@ impl Control {
             recorder: RefCell::default(),
             switched: Cell::default(),
             dropped: RefCell::default(),
+            known: RefCell::default(),
+            by_hand: Cell::default(),
             closing: Cell::default(),
             cards: RefCell::default(),
             microphones: RefCell::default(),
@@ -530,6 +572,7 @@ impl Control {
             self,
             move |_| {
                 control.dropped.take();
+                control.by_hand.set(true);
                 control.place_mirror();
                 control.refresh_state();
             }
@@ -730,25 +773,42 @@ impl Control {
         names.push("Try without a projector".to_owned());
         let in_a_window = screens.len();
         let sharing = self.mirror.borrow().is_some();
-        let left = self.dropped.take();
-        let selected = match (&chosen, &left) {
-            _ if !sharing => {
-                let own = self.window.surface();
-                let own = own.and_then(|own| own.display().monitor_at_surface(&own));
-                default_screen(&screens, chosen.as_ref(), own.as_ref(), external)
-            }
-            (Some(chosen), _) => screens.iter().position(|screen| screen == chosen),
-            (None, Some(left)) => screens
-                .iter()
-                .position(|screen| external(screen) && !left.contains(screen)),
-            // Trying it out must not turn into the real thing just because a projector is plugged in.
-            (None, None) => None,
-        };
-        if sharing && selected.is_none() {
-            // Another screen could be the presenter's own, so this waits for a new one.
-            let left = left.or_else(|| chosen.map(|_| screens.clone()));
-            self.dropped.replace(left);
+        let found: Vec<Option<Name>> = screens.iter().map(name_of).collect();
+        let position = |chosen: &gdk::Monitor| screens.iter().position(|screen| screen == chosen);
+        let there = chosen.as_ref().and_then(position);
+        if there.is_none() {
+            self.by_hand.set(false);
         }
+        let selected = if sharing {
+            let gone = chosen.as_ref().filter(|_| there.is_none());
+            if let Some(name) = gone.and_then(name_of) {
+                self.dropped.replace(Some(name));
+            }
+            // Another screen could be the presenter's own, so this waits for the projector. Without one, trying it
+            // out must not turn into the real thing just because a projector is plugged in.
+            there.or_else(|| {
+                let dropped = self.dropped.borrow();
+                let known = self.known.borrow();
+                returning(&found, dropped.as_ref()?, &known, |name| {
+                    is_external(&name.0)
+                })
+            })
+        } else {
+            let own = self.window.surface();
+            let own = own.and_then(|own| own.display().monitor_at_surface(&own));
+            let chosen = chosen.filter(|_| self.by_hand.get());
+            default_screen(&screens, chosen.as_ref(), own.as_ref(), external)
+        };
+        if selected.is_some() {
+            self.dropped.take();
+        }
+        let mut known = self.known.borrow_mut();
+        for name in found.into_iter().flatten() {
+            if !known.contains(&name) {
+                known.push(name);
+            }
+        }
+        drop(known);
         let selected = selected.unwrap_or(in_a_window);
         self.screens.replace(screens);
 
@@ -900,8 +960,13 @@ impl Control {
     }
 
     fn present_source(self: &Rc<Self>, source: &Source) {
+        let is_coming = |coming: &(Source, _)| coming.0 == *source;
+        if self.coming.borrow().as_ref().is_some_and(is_coming) {
+            return; // the second half of a double click
+        }
         self.forget_coming();
-        if !source.set_live(true) {
+        source.set_live(true);
+        if source.is_fresh() {
             return self.show(source);
         }
         // Its last picture may be old, and hold something that the window no longer shows.
@@ -1082,6 +1147,7 @@ impl Control {
             return;
         };
         self.forget_coming();
+        self.dropped.take();
         self.record.set_active(false);
         self.app.uninhibit(mirror.inhibitor);
         mirror.window.set_child(gtk::Widget::NONE);
@@ -1293,6 +1359,19 @@ mod tests {
         assert_eq!(pick(&three, None, Some(&"eDP-1")), None);
         assert_eq!(pick(&three, None, Some(&"HDMI-1")), Some(2));
         assert_eq!(pick(&["DP-1", "HDMI-1"], None, Some(&"DP-1")), Some(1));
+    }
+
+    #[test]
+    fn the_projector_comes_back_but_no_other_screen_takes_its_place() {
+        let back = |screens: &[Option<&'static str>]| {
+            let known = ["eDP-1", "DP-1", "HDMI-1"];
+            returning(screens, &"HDMI-1", &known, |s| is_external(s))
+        };
+        assert_eq!(back(&[Some("eDP-1")]), None);
+        assert_eq!(back(&[Some("eDP-1"), None]), None);
+        assert_eq!(back(&[Some("eDP-1"), Some("DP-1")]), None);
+        assert_eq!(back(&[Some("DP-1"), Some("HDMI-1")]), Some(1));
+        assert_eq!(back(&[Some("eDP-1"), Some("DP-2")]), Some(1));
     }
 
     #[test]

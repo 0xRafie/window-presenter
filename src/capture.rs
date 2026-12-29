@@ -8,6 +8,7 @@ use std::time::Duration;
 use futures_util::future::abortable;
 use gst::prelude::*;
 use gst_video::VideoCropMeta;
+use gtk::prelude::PaintableExt;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 
@@ -28,6 +29,10 @@ mod imp {
         pub problem: RefCell<Option<String>>,
         /// No new frames are asked for.
         pub resting: Cell<bool>,
+        /// It rested, and no new picture has come since.
+        pub stale: Cell<bool>,
+        /// The pipeline runs. Until then, another thread sets the states of its elements.
+        pub started: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -122,6 +127,14 @@ impl Source {
             move |_, message| {
                 match message.view() {
                     gst::MessageView::Eos(_) => source.stop(),
+                    gst::MessageView::StateChanged(change)
+                        if change.current() == gst::State::Playing
+                            && message.src().is_some_and(|src| src.is::<gst::Pipeline>()) =>
+                    {
+                        if !source.imp().started.replace(true) && source.imp().resting.get() {
+                            source.apply_rest();
+                        }
+                    }
                     gst::MessageView::Error(error) => {
                         let debug = error.debug().unwrap_or_default();
                         // Not println, which would end the app once its terminal is closed.
@@ -152,6 +165,12 @@ impl Source {
             _watch: watch,
             _share: share,
         };
+        let picture: gdk::Paintable = sink.property("paintable");
+        picture.connect_invalidate_contents(glib::clone!(
+            #[weak]
+            source,
+            move |_| source.imp().stale.set(false)
+        ));
         source.imp().sink.set(sink).expect("set only here");
         source.imp().running.replace(Some(running));
         Ok(source)
@@ -170,22 +189,31 @@ impl Source {
     }
 
     /// Asks the desktop for new frames, or tells it not to make any. The last picture stays.
-    /// Returns whether that changed anything.
-    pub fn set_live(&self, live: bool) -> bool {
-        let running = self.imp().running.borrow();
-        let Some(Running { element, .. }) = &*running else {
-            return false;
-        };
-        if self.imp().resting.replace(!live) != live {
-            return false;
+    pub fn set_live(&self, live: bool) {
+        let state = self.imp();
+        if state.resting.replace(!live) != live {
+            return;
         }
-        // Only the element: a pipeline that pauses would keep a frame and show it again later.
-        let _ = element.set_state(if live {
-            gst::State::Playing
-        } else {
-            gst::State::Paused
-        });
-        true
+        state.stale.set(true);
+        if state.started.get() {
+            self.apply_rest();
+        }
+    }
+
+    fn apply_rest(&self) {
+        if let Some(Running { element, .. }) = &*self.imp().running.borrow() {
+            // Only the element: a pipeline that pauses would keep a frame and show it again later.
+            let _ = element.set_state(if self.imp().resting.get() {
+                gst::State::Paused
+            } else {
+                gst::State::Playing
+            });
+        }
+    }
+
+    /// Whether its picture is not from before it rested.
+    pub fn is_fresh(&self) -> bool {
+        !self.imp().stale.get()
     }
 
     /// Waits for a new picture, but not for long: some windows send none until they change.
@@ -198,6 +226,7 @@ impl Source {
         });
         changes.set_target(Some(&self.paintable()));
         let _ = wait.await;
+        self.imp().stale.set(false);
     }
 
     pub fn stop(&self) {

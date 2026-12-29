@@ -264,6 +264,17 @@ class Check:
         self.expect("a window can be renamed", desktop.shot(0).region(*name) != before)
         self.audience_sees("typing a name triggers no shortcut", RED, BLUE)
 
+        desktop.click(*NAME[0], times=2)
+        desktop.wait(0.8)
+        self.expect("renaming a private window does not show it", near(desktop.shot(1).pixel(*LEFT), RED))
+        desktop.key("Escape")
+        desktop.click(*NAME[0])
+        self.audience_sees("but one click on its name does", GREEN, YELLOW)
+        for key in ("2", "2"):
+            desktop.key(key)
+        self.audience_sees("pressing a key twice switches as well", RED, BLUE)
+        self.expect("and that is live", moving())
+
         desktop.click(*ADD_SCREEN)
         desktop.wait(1.5)
         desktop.click(*LAPTOP)
