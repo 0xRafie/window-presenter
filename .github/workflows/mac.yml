@@ -16,11 +16,7 @@ concurrency:
 
 jobs:
   mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -30,5 +26,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pictures-${{ matrix.os }}
+          name: pictures
           path: mac/build/pictures
