@@ -23,7 +23,7 @@ For a Mac with Apple silicon and macOS 14 or later.
 The app is not signed with a paid Apple developer account, so macOS blocks it when a browser downloads it. A download with
 Terminal is not marked for that check. Only do this if you trust this project; you can read [the script](install.sh) first.
 
-**Rather download it yourself?** Open [WindowPresenter-0.2.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.dmg),
+**Rather download it yourself?** Open [WindowPresenter-0.3.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.3.0/WindowPresenter-0.3.0-mac-arm64.dmg),
 drag **WindowPresenter** onto **Applications** and open it. macOS says it could not verify it: click **Done**, then go to
 System Settings → Privacy & Security and click **Open Anyway**.
 

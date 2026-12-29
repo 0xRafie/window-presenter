@@ -28,14 +28,14 @@ from scratch: the Mac app in Swift, the Linux app in Rust with GTK4 and PipeWire
 The app is not signed with a paid Apple developer account, so macOS blocks it when a browser downloads it. A download with
 Terminal is not marked for that check. Only do this if you trust this project; you can read [the script](mac/install.sh) first.
 
-**Rather download it yourself?** Open [WindowPresenter-0.2.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.dmg),
+**Rather download it yourself?** Open [WindowPresenter-0.3.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.3.0/WindowPresenter-0.3.0-mac-arm64.dmg),
 drag **WindowPresenter** onto **Applications** and open it. macOS says it could not verify it: click **Done**, then go to
 System Settings → Privacy & Security and click **Open Anyway**.
 
 ### Linux (Fedora 44)
 
 ```bash
-sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/window-presenter-0.2.0-1.fc44.$(uname -m).rpm
+sudo dnf install https://github.com/0xRafie/window-presenter/releases/download/v0.3.0/window-presenter-0.3.0-1.fc44.$(uname -m).rpm
 ```
 
 Log out and back in once, so that GNOME finds the part that protects the projector from the overview. Then open
