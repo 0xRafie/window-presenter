@@ -264,32 +264,47 @@ fn crop_to_window(caps: &gst::Caps, buffer: &gst::BufferRef, crop: &gst::Element
     }
 }
 
-/// Cameras ("Video/Source") or microphones ("Audio/Source").
-pub fn list_devices(device_class: &str) -> Vec<gst::Device> {
+pub struct Devices {
+    pub cameras: Vec<gst::Device>,
+    pub microphones: Vec<gst::Device>,
+}
+
+/// Looks at everything that is connected, which can take a while.
+pub fn list_devices() -> Devices {
     let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some(device_class), None);
+    let kinds = ["Video/Source", "Audio/Source"];
+    for kind in kinds {
+        monitor.add_filter(Some(kind), None);
+    }
     let _ = monitor.start(); // without device providers the list is just empty
     let devices = monitor.devices();
     monitor.stop();
-    let mut found: Vec<gst::Device> = Vec::new();
-    for device in devices {
-        let class = device
-            .properties()
-            .and_then(|p| p.get::<String>("device.class").ok());
-        if class.as_deref() == Some("monitor") {
-            continue; // speaker loopback, not a microphone
+    let [cameras, microphones] = kinds.map(|kind| {
+        let mut found: Vec<gst::Device> = Vec::new();
+        for device in devices.iter().filter(|device| device.has_classes(kind)) {
+            if can_record(device) && !found.iter().any(|other| is_same(other, device)) {
+                found.push(device.clone());
+            }
         }
-        if !device
-            .create_element(None)
-            .is_ok_and(|element| !element.src_pads().is_empty())
-        {
-            continue; // some virtual devices are outputs in disguise
-        }
-        if !found.iter().any(|other| is_same(other, &device)) {
-            found.push(device);
-        }
+        found
+    });
+    Devices {
+        cameras,
+        microphones,
     }
-    found
+}
+
+fn can_record(device: &gst::Device) -> bool {
+    let class = device
+        .properties()
+        .and_then(|p| p.get::<String>("device.class").ok());
+    if class.as_deref() == Some("monitor") {
+        return false; // speaker loopback, not a microphone
+    }
+    // Some virtual devices are outputs in disguise.
+    device
+        .create_element(None)
+        .is_ok_and(|element| !element.src_pads().is_empty())
 }
 
 /// One camera can be found in two ways, and two equal cameras share a display name. Only PipeWire tells those apart.

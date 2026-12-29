@@ -11,7 +11,7 @@ use gst::prelude::DeviceExt as _;
 use gtk::{gdk, gio, glib};
 
 use crate::Error;
-use crate::capture::{Source, device_names, list_devices};
+use crate::capture::{Devices, Source, device_names, list_devices};
 use crate::mirror::{MirrorView, mirror_window};
 use crate::portal::Picker;
 use crate::recorder::{Frame, Microphone, Recorder};
@@ -382,7 +382,17 @@ impl Control {
                 ));
             }
         ));
-        control.refresh_devices();
+        // Once the window is there: looking for devices would hold it up.
+        control.window.add_tick_callback(glib::clone!(
+            #[weak]
+            control,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |_, _| {
+                glib::idle_add_local_once(move || control.refresh_devices());
+                glib::ControlFlow::Break
+            }
+        ));
         control.refresh_screens();
         control.refresh_state();
         control.window.connect_close_request(glib::clone!(
@@ -663,7 +673,10 @@ impl Control {
         while let Some(child) = self.devices.first_child() {
             self.devices.remove(&child);
         }
-        let cameras = list_devices("Video/Source");
+        let Devices {
+            cameras,
+            microphones,
+        } = list_devices();
         if cameras.is_empty() {
             let none = gtk::Label::builder()
                 .label("None found")
@@ -684,7 +697,6 @@ impl Control {
             ));
             self.devices.append(&button);
         }
-        let microphones = list_devices("Audio/Source");
         let mut names: Vec<_> = device_names(&microphones)
             .iter()
             .map(|name| short(name))
