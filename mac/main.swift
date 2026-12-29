@@ -198,12 +198,20 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         return minimized || app.flatMap(NSRunningApplication.init(processIdentifier:))?.isHidden == true
     }
 
-    /// False for a minimized window and for one on a desktop or in a full-screen Space that is not open now.
-    private func isOnScreen(_ id: CGWindowID) -> Bool {
-        (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first?["kCGWindowIsOnscreen"] as? Bool == true
+    /// False for a minimized window, one on a desktop or in a full-screen Space that is not open now, and one that lies
+    /// completely under another window.
+    private func isInSight(_ id: CGWindowID) -> Bool {
+        func bounds(_ window: [String: Any]) -> CGRect { (window["kCGWindowBounds"] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero }
+        guard let window = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+              window["kCGWindowIsOnscreen"] as? Bool == true else { return false }
+        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] ?? []
+        return !above.contains {
+            $0["kCGWindowLayer"] as? Int == 0 && $0["kCGWindowAlpha"] as? Double == 1
+                && $0["kCGWindowOwnerPID"] as? pid_t != ProcessInfo.processInfo.processIdentifier && bounds($0).contains(bounds(window))
+        }
     }
 
-    /// Browsers stop drawing a window that is not on a screen, unlike PowerPoint and Keynote.
+    /// Browsers stop drawing a window that nobody can see, unlike PowerPoint and Keynote.
     private func isBrowser(_ app: pid_t?) -> Bool {
         guard let id = app.flatMap(NSRunningApplication.init(processIdentifier:))?.bundleIdentifier else { return false }
         return browsers.contains(id)
@@ -455,7 +463,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         switch shown {
         case .window(let id):
             outline.surround(id, projector: target)
-            let asleep = isBrowser(shownApp) && !isOnScreen(id)
+            let asleep = isBrowser(shownApp) && !isInSight(id)
             if asleep != away {
                 away = asleep
                 update()
@@ -714,12 +722,14 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         guard let shown else { return (.systemOrange, "That \(lostScreen ? "screen is gone" : "window was closed")", "The projector is black. Click another \(thing).") }
         if blackButton.state == .on { return (.systemOrange, "The projector is black", "Press Black again to go on with \(shownName).") }
         if freezeButton.state == .on { return (.systemOrange, "Frozen: \(shownName)", "The audience sees a still picture. Press Freeze again to go on.") }
+        if case .window = shown, away {
+            return (.systemOrange, "\(shownName) stands still", "A browser stops drawing a window that is covered or on another desktop. Drag it to the projector screen, and it goes on.")
+        }
         if target == practice?.displayID {
             let real = NSScreen.external.contains { $0.displayID != target }
             return (.systemBlue, "Trying it out: \(shownName)", real ? "Your projector is not used. Choose it in the menu on the left." : "No projector is connected, so nobody sees this.")
         }
         switch shown {
-        case .window where away: return (.systemOrange, "\(shownName) stands still", "A browser stops drawing on a desktop that is not open. Drag that window to the projector screen, and it goes on.")
         case .window: return (.systemGreen, "Sharing \(shownName)", "The audience sees only this window. Click another one to switch.")
         case .desktop where away: return (.systemOrange, "\(shownName) is paused", "You are on another desktop. The audience keeps a still picture of \(shownName).")
         case .desktop: return (.systemGreen, "Sharing \(shownName)", "Your other desktops, Mission Control and notifications stay hidden.")
