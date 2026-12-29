@@ -16,12 +16,21 @@ from scratch: the Mac app in Swift, the Linux app in Rust with GTK4 and PipeWire
 
 ### Mac (Apple silicon, macOS 14 or later)
 
-1. Download [WindowPresenter-0.2.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.dmg),
-   open it, and drag **WindowPresenter** onto **Applications**.
-2. Open the app. macOS says it could not verify it, because it is not signed with a paid Apple developer account. Click
-   **Done**, then go to System Settings → Privacy & Security and click **Open Anyway**.
-3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again. If macOS then asks whether the app
-   may bypass the private window picker, click **Allow**.
+1. Open **Terminal**, paste this line and press `Return`:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/0xRafie/window-presenter/main/mac/install.sh | bash
+   ```
+
+2. Open **WindowPresenter** from Applications. Allow **Screen & System Audio Recording** when macOS asks, then open the
+   app again. If macOS then asks whether the app may bypass the private window picker, click **Allow**.
+
+The app is not signed with a paid Apple developer account, so macOS blocks it when a browser downloads it. A download with
+Terminal is not marked for that check. Only do this if you trust this project; you can read [the script](mac/install.sh) first.
+
+**Rather download it yourself?** Open [WindowPresenter-0.2.0-mac-arm64.dmg](https://github.com/0xRafie/window-presenter/releases/download/v0.2.0/WindowPresenter-0.2.0-mac-arm64.dmg),
+drag **WindowPresenter** onto **Applications** and open it. macOS says it could not verify it: click **Done**, then go to
+System Settings → Privacy & Security and click **Open Anyway**.
 
 ### Linux (Fedora 44)
 
