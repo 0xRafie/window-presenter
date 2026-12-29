@@ -103,6 +103,8 @@ impl Source {
             sink.clone(),
         ];
         let pipeline = gst::Pipeline::new();
+        // Pictures are shown when they come. With a clock, a source that rested would wait for a wrong time.
+        pipeline.use_clock(None::<&gst::Clock>);
         pipeline.add_many(&chain)?;
         for pair in chain.windows(2) {
             pair[0]

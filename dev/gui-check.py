@@ -200,6 +200,10 @@ class Check:
         moving = lambda: desktop.shot(1).region(*COUNTER) != (
             desktop.wait(0.5), desktop.shot(1).region(*COUNTER))[1]
         self.expect("the picture is live", moving())
+        for key, colours in (("1", (GREEN, YELLOW)), ("2", (RED, BLUE)), ("1", (GREEN, YELLOW)), ("2", (RED, BLUE))):
+            desktop.key(key)
+            self.audience_sees(f"key {key} wakes a window that rested", *colours)
+            self.expect("and it is live", moving())
         desktop.key("f")
         desktop.wait(0.4)
         self.expect("Freeze holds the picture", not moving())
