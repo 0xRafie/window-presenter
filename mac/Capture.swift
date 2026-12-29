@@ -105,7 +105,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         else { return }
         let real = CGSize(width: content.width / zoom, height: content.height / zoom)
         // Mission Control and minimizing hand over the window shrunken and shifted. Keep the last whole picture meanwhile.
-        if let drawn = rect(info[.screenRect]), !near(drawn.size, real), hasDrawn { return }
+        // Only the width tells: Chrome in full screen is always handed over 32 points taller than the screen shows it.
+        if let drawn = rect(info[.screenRect]), drawn.width < real.width - 2, hasDrawn { return }
         // The window changed size, or moved between a Retina screen and an ordinary one.
         if !near(real, size) || density != scale {
             size = real
