@@ -125,6 +125,8 @@ impl Recorder {
                 on_done: Box::new(on_done),
             }
         });
+        // A microphone brings its own clock, which stands still once it is unplugged.
+        pipeline.use_clock(Some(&gst::SystemClock::obtain()));
         // If this fails, the reason arrives as an error message on the bus.
         let _ = pipeline.set_state(gst::State::Playing);
         Ok(recorder)
@@ -234,9 +236,14 @@ fn push_frame(video: &gst_app::AppSrc, flip: &gst::Element, black: &gst::Sample,
         "none"
     };
     flip.set_property_from_str("method", method);
-    let (Some(mut buffer), Some(caps)) = (sample.buffer_owned(), sample.caps_owned()) else {
+    let (Some(mut buffer), Some(mut caps)) = (sample.buffer_owned(), sample.caps_owned()) else {
         return;
     };
+    // Every source names another rate, and the file cannot take a new one halfway.
+    if let Some(format) = caps.make_mut().structure_mut(0) {
+        format.set("framerate", gst::Fraction::new(0, 1));
+        format.remove_field("max-framerate");
+    }
     let times = buffer.make_mut();
     times.set_pts(None);
     times.set_dts(None);
@@ -261,12 +268,14 @@ mod tests {
 
     use super::*;
 
-    fn frame(width: usize, height: usize, bgrx: [u8; 4]) -> gst::Sample {
+    /// `rate` is a field that only some sources have.
+    fn frame(width: usize, height: usize, bgrx: [u8; 4], rate: (&str, i32)) -> gst::Sample {
         let caps = gst::Caps::builder("video/x-raw")
             .field("format", "BGRx")
             .field("width", width as i32)
             .field("height", height as i32)
             .field("framerate", gst::Fraction::new(0, 1))
+            .field(rate.0, gst::Fraction::new(rate.1, 1))
             .build();
         let buffer = gst::Buffer::from_slice(bgrx.repeat(width * height));
         gst::Sample::builder().buffer(&buffer).caps(&caps).build()
@@ -322,8 +331,8 @@ mod tests {
         );
         let recorder = recorder.unwrap();
         for (time, next) in [
-            (700, frame(640, 480, [0, 0, 255, 0])),
-            (1400, frame(501, 903, [0, 255, 0, 0])),
+            (700, frame(640, 480, [0, 0, 255, 0], ("max-framerate", 60))),
+            (1400, frame(501, 903, [0, 255, 0, 0], ("framerate", 30))),
         ] {
             let sample = sample.clone();
             glib::timeout_add_local_once(Duration::from_millis(time), move || {
