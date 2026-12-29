@@ -92,6 +92,8 @@ impl Picker {
             .ok_or("The desktop shared nothing")?;
 
         let element = make("pipewiresrc")?;
+        // Each one is as large as a screen. One is written, one waits and one is drawn, plus one to spare.
+        element.set_property("max-buffers", 4i32);
         let remote = portal
             .open_pipe_wire_remote(&session, Default::default())
             .await?;
