@@ -48,6 +48,9 @@ final class AudienceWindow: NSWindow {
         isReleasedWhenClosed = false
         ignoresMouseEvents = true
         level = .screenSaver
+        // Not visible to the eye, but it makes macOS count the windows below as visible. Browsers stop drawing a window
+        // that is covered, and a slide show on the projector (Canva, Google Slides) would stand still for the audience.
+        alphaValue = 0.999
         collectionBehavior = [.stationary, .canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         animationBehavior = .none
         let view = NSView()

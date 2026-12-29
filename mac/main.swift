@@ -198,6 +198,18 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
         return minimized || app.flatMap(NSRunningApplication.init(processIdentifier:))?.isHidden == true
     }
 
+    /// False for a minimized window and for one on a desktop or in a full-screen Space that is not open now.
+    private func isOnScreen(_ id: CGWindowID) -> Bool {
+        (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first?["kCGWindowIsOnscreen"] as? Bool == true
+    }
+
+    /// Browsers stop drawing a window that is not on a screen, unlike PowerPoint and Keynote.
+    private func isBrowser(_ app: pid_t?) -> Bool {
+        guard let id = app.flatMap(NSRunningApplication.init(processIdentifier:))?.bundleIdentifier else { return false }
+        return browsers.contains(id)
+    }
+    private lazy var browsers = Set(NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).compactMap { Bundle(url: $0)?.bundleIdentifier })
+
     private func name(_ window: SCWindow) -> String { "\(window.owningApplication?.applicationName ?? ""): \(window.title ?? "")" }
 
     /// Windows shown before come first, then slide shows, then the rest, and speaker notes last.
@@ -441,7 +453,13 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
     /// Ten times a second while presenting: moves the green frame, and keeps a shared desktop to itself.
     private func look() {
         switch shown {
-        case .window(let id): outline.surround(id, projector: target)
+        case .window(let id):
+            outline.surround(id, projector: target)
+            let asleep = isBrowser(shownApp) && !isOnScreen(id)
+            if asleep != away {
+                away = asleep
+                update()
+            }
         case .screen(let id): outline.surround(screen: id)
         case nil: outline.orderOut(nil)
         case .desktop(let desktop):
@@ -701,6 +719,7 @@ final class Presenter: NSObject, NSApplicationDelegate, NSCollectionViewDataSour
             return (.systemBlue, "Trying it out: \(shownName)", real ? "Your projector is not used. Choose it in the menu on the left." : "No projector is connected, so nobody sees this.")
         }
         switch shown {
+        case .window where away: return (.systemOrange, "\(shownName) stands still", "A browser stops drawing on a desktop that is not open. Drag that window to the projector screen, and it goes on.")
         case .window: return (.systemGreen, "Sharing \(shownName)", "The audience sees only this window. Click another one to switch.")
         case .desktop where away: return (.systemOrange, "\(shownName) is paused", "You are on another desktop. The audience keeps a still picture of \(shownName).")
         case .desktop: return (.systemGreen, "Sharing \(shownName)", "Your other desktops, Mission Control and notifications stay hidden.")

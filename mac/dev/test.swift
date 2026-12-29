@@ -343,6 +343,7 @@ func pickerIsOpen() -> Bool {
     await wait(1.5)
     await missionControl(true)
     await sees("source-on-the-projector", "rbrbk", at: whole)
+    check("a covered window there goes on drawing", window.occlusionState.contains(.visible))
     await missionControl(false)
     window.setFrameOrigin(home)
 
