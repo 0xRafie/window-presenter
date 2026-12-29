@@ -18,6 +18,18 @@ For a Mac with Apple silicon and macOS 14 or later.
 3. Allow **Screen & System Audio Recording** when macOS asks, then open the app again. If macOS then asks whether the app
    may bypass the private window picker, click **Allow**.
 
+### macOS will not let you open it?
+
+macOS blocks every app from a browser that is not signed with a paid Apple developer account, whatever is in it. If
+**Open Anyway** does not appear, install the app with Terminal instead. That download is not marked for the check, so
+only do it if you trust this project:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/0xRafie/window-presenter/main/mac/install.sh | bash
+```
+
+It downloads the same file as above. You can read [the script](install.sh) first.
+
 ### Or build it yourself
 
 This also works on an Intel Mac, though nobody has tried. It needs the Command Line Tools (`xcode-select --install`).
